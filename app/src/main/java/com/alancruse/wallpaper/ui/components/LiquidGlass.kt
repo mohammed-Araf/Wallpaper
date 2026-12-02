@@ -1,6 +1,10 @@
 package com.alancruse.wallpaper.ui.components
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.IntentFilter
 import android.database.ContentObserver
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
@@ -8,6 +12,8 @@ import android.graphics.Shader
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Box
@@ -17,7 +23,9 @@ import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,8 +54,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.alancruse.wallpaper.settings.LocalAppSettings
 import com.alancruse.wallpaper.ui.theme.LocalWallpaperColors
+
+private const val BACKDROP_THROTTLE_MS = 33L
 
 /**
  * Shared backdrop layer and root-space coordinates captured by [Modifier.liquidBackdrop]
@@ -68,27 +81,74 @@ class LiquidBackdropState internal constructor(
         internal set
 
     private var rawVersion = 0
-
-    internal fun bumpVersion() {
+    private var lastBumpMs = 0L
+    private var pendingBump = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val deferredBump = Runnable {
+        pendingBump = false
+        lastBumpMs = SystemClock.uptimeMillis()
         rawVersion++
         drawVersion = rawVersion
+    }
+
+    /**
+     * Static backdrops bump immediately; continuous (> ~30 fps) invalidations (animated stickers,
+     * ticking clocks) are throttled to at most once per [BACKDROP_THROTTLE_MS] with a trailing catch-up.
+     */
+    internal fun bumpVersion(active: Boolean) {
+        if (!active) return
+        val now = SystemClock.uptimeMillis()
+        val elapsed = now - lastBumpMs
+        if (elapsed >= BACKDROP_THROTTLE_MS) {
+            handler.removeCallbacks(deferredBump)
+            pendingBump = false
+            lastBumpMs = now
+            rawVersion++
+            drawVersion = rawVersion
+        } else if (!pendingBump) {
+            pendingBump = true
+            handler.postDelayed(deferredBump, BACKDROP_THROTTLE_MS - elapsed)
+        }
+    }
+
+    internal fun cancelPending() {
+        handler.removeCallbacks(deferredBump)
+        pendingBump = false
     }
 }
 
 /** Backdrop that floating [Modifier.liquidGlass] controls refract. Null = fall back to [Modifier.glass]. */
 val LocalLiquidBackdrop = staticCompositionLocalOf<LiquidBackdropState?> { null }
 
+/**
+ * Optional transform tick provided by containers animated purely via `graphicsLayer` (such as
+ * [SettingsSlideOverPanel]) so live refraction updates as the container translates without
+ * forcing layout or recomposition.
+ */
+val LocalLiquidTransformVersion = staticCompositionLocalOf<State<Int>?> { null }
+
+/**
+ * Host slot for in-window overlays (e.g. [TimedConfirmDialog]) so they render above the screen
+ * and refract the real live backdrop instead of opening an isolated Dialog window.
+ */
+val LocalGlassOverlayHost = staticCompositionLocalOf<MutableState<Pair<Any, @Composable () -> Unit>?>?> { null }
+
 /** Creates and remembers a [LiquidBackdropState] backed by a Compose [GraphicsLayer]. */
 @Composable
 fun rememberLiquidBackdropState(): LiquidBackdropState {
     val layer = rememberGraphicsLayer()
-    return remember(layer) { LiquidBackdropState(layer) }
+    val state = remember(layer) { LiquidBackdropState(layer) }
+    DisposableEffect(state) {
+        onDispose { state.cancelPending() }
+    }
+    return state
 }
 
 /**
  * Wraps a screen with an isolated [backdropContent] layer recorded into [LocalLiquidBackdrop]
  * and a sibling foreground [content] layer so floating glass surfaces refract the background
- * without self-recording.
+ * without self-recording. Also hosts in-window overlays so confirmation dialogs refract the
+ * full live screen beneath them.
  */
 @Composable
 fun LiquidScreen(
@@ -97,10 +157,28 @@ fun LiquidScreen(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val backdrop = rememberLiquidBackdropState()
+    val overlayBackdrop = rememberLiquidBackdropState()
+    val overlaySlot = remember { mutableStateOf<Pair<Any, @Composable () -> Unit>?>(null) }
     Box(modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().liquidBackdrop(backdrop), content = backdropContent)
-        CompositionLocalProvider(LocalLiquidBackdrop provides backdrop) {
-            Box(Modifier.fillMaxSize(), content = content)
+        Box(Modifier.fillMaxSize().liquidBackdrop(overlayBackdrop, enabled = overlaySlot.value != null)) {
+            Box(Modifier.fillMaxSize().liquidBackdrop(backdrop), content = backdropContent)
+            CompositionLocalProvider(
+                LocalLiquidBackdrop provides backdrop,
+                LocalGlassOverlayHost provides overlaySlot,
+            ) {
+                Box(Modifier.fillMaxSize(), content = content)
+            }
+        }
+        val activeOverlay = overlaySlot.value
+        if (activeOverlay != null) {
+            CompositionLocalProvider(
+                LocalLiquidBackdrop provides overlayBackdrop,
+                LocalHazeState provides null,
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    activeOverlay.second()
+                }
+            }
         }
     }
 }
@@ -108,30 +186,50 @@ fun LiquidScreen(
 /**
  * Records the decorated content into [backdrop] whenever it draws and tracks its root position
  * so floating [Modifier.liquidGlass] surfaces can sample and refract what is behind them.
+ * When [enabled] is false, passes content through without recording.
  */
-fun Modifier.liquidBackdrop(backdrop: LiquidBackdropState): Modifier = this
-    .onGloballyPositioned { coords ->
-        backdrop.coordinates = coords
-        if (coords.isAttached) {
-            backdrop.positionInRoot = coords.positionInRoot()
-        }
-    }
-    .drawWithContent {
-        if (size.width > 0f && size.height > 0f) {
-            backdrop.layer.record {
-                this@drawWithContent.drawContent()
+fun Modifier.liquidBackdrop(
+    backdrop: LiquidBackdropState,
+    enabled: Boolean = true,
+): Modifier = composed {
+    if (!enabled) return@composed this
+    val active = rememberGlassActive(LocalContext.current)
+    this
+        .onGloballyPositioned { coords ->
+            backdrop.coordinates = coords
+            if (coords.isAttached) {
+                backdrop.positionInRoot = coords.positionInRoot()
             }
-            backdrop.bumpVersion()
-            drawLayer(backdrop.layer)
-        } else {
-            drawContent()
         }
-    }
+        .drawWithContent {
+            if (!active.value) {
+                if (backdrop.layer.size.width > 0 && backdrop.layer.size.height > 0) {
+                    drawLayer(backdrop.layer)
+                } else {
+                    drawContent()
+                }
+                return@drawWithContent
+            }
+            if (size.width > 0f && size.height > 0f) {
+                backdrop.layer.record {
+                    this@drawWithContent.drawContent()
+                }
+                backdrop.bumpVersion(active = true)
+                drawLayer(backdrop.layer)
+            } else {
+                drawContent()
+            }
+        }
+}
 
 /**
- * Snell's-law liquid-glass refraction lens over [LocalLiquidBackdrop] (API 33+ when enabled),
- * with chromatic aberration, theme-driven rim specular highlight, light frost blur, modest
- * saturation boost, darkening tint layers, and existing rim border + shadow.
+ * Analytical GPU Snell's-law liquid-glass refraction lens over [LocalLiquidBackdrop] (API 33+ when
+ * enabled), with chromatic aberration, theme-driven rim specular highlight, light frost blur,
+ * modest saturation boost, darkening tint layers, and existing rim border + shadow.
+ *
+ * Always refracts the live backdrop (no frozen/stale frame fallback), gates work when the activity
+ * is stopped or the screen is off, and reuses [GraphicsLayer], [RuntimeShader], and [RenderEffect]
+ * across draws with zero per-frame allocations.
  *
  * Falls back to [Modifier.glass] on API < 33, when no backdrop is provided, when glass blur is
  * disabled, or when system animator duration scale is 0.
@@ -150,20 +248,24 @@ fun Modifier.liquidGlass(
     val settings = LocalAppSettings.current
     val context = LocalContext.current
     val animatorEnabled = rememberAnimatorEnabled(context)
-    val useLiquid = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-        backdrop != null &&
-        settings.glassBlur &&
-        animatorEnabled
 
-    if (!useLiquid) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        backdrop == null ||
+        !settings.glassBlur ||
+        !animatorEnabled
+    ) {
         return@composed this.glass(shape, strong, tint)
     }
 
     val c = LocalWallpaperColors.current
     val density = LocalDensity.current
+    val transformVersion = LocalLiquidTransformVersion.current
+    val activeState = rememberGlassActive(context)
+
     val innerLayer = rememberGraphicsLayer()
     val shader = remember { LiquidGlassApi33.createShader() }
     val uniformCache = remember { LiquidUniformCache() }
+    val drawState = remember { LiquidDrawState() }
     val clipOutlinePath = remember { Path() }
     var myCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
@@ -190,9 +292,6 @@ fun Modifier.liquidGlass(
         .glassShadowAndClip(shape, strong, c.isDark, c.glassShadow)
         .onGloballyPositioned { myCoords = it }
         .drawWithContent {
-            // Subscribe to backdrop redraws so moving/drawing content behind updates the refraction.
-            backdrop!!.drawVersion
-
             val w = size.width
             val h = size.height
             clipOutlinePath.reset()
@@ -200,56 +299,83 @@ fun Modifier.liquidGlass(
 
             clipPath(clipOutlinePath) {
                 if (w > 0f && h > 0f) {
-                    val myPos = myCoords?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
-                    val bgPos = backdrop.coordinates?.takeIf { it.isAttached }?.positionInRoot()
-                        ?: backdrop.positionInRoot
-
-                    val (tr, br, tl, bl) = if (shape is CornerBasedShape) {
-                        val sTl = shape.topStart.toPx(size, this).coerceAtLeast(0f)
-                        val sTr = shape.topEnd.toPx(size, this).coerceAtLeast(0f)
-                        val sBr = shape.bottomEnd.toPx(size, this).coerceAtLeast(0f)
-                        val sBl = shape.bottomStart.toPx(size, this).coerceAtLeast(0f)
-                        if (layoutDirection == LayoutDirection.Ltr) {
-                            floatArrayOf(sTr, sBr, sTl, sBl)
-                        } else {
-                            floatArrayOf(sTl, sBl, sTr, sBr)
+                    if (!activeState.value) {
+                        if (drawState.hasRecorded) {
+                            drawLayer(innerLayer)
                         }
                     } else {
-                        floatArrayOf(radiusPx, radiusPx, radiusPx, radiusPx)
-                    }
+                        val ver = backdrop.drawVersion
+                        val tVer = transformVersion?.value ?: 0
+                        val hasBackdrop = backdrop.layer.size.width > 0 && backdrop.layer.size.height > 0
+                        val myPos = myCoords?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
+                        val bgPos = backdrop.coordinates?.takeIf { it.isAttached }?.positionInRoot()
+                            ?: backdrop.positionInRoot
 
-                    if (uniformCache.needsUpdate(
+                        val tr: Float
+                        val br: Float
+                        val tl: Float
+                        val bl: Float
+                        if (shape is CornerBasedShape) {
+                            val sTl = shape.topStart.toPx(size, this).coerceAtLeast(0f)
+                            val sTr = shape.topEnd.toPx(size, this).coerceAtLeast(0f)
+                            val sBr = shape.bottomEnd.toPx(size, this).coerceAtLeast(0f)
+                            val sBl = shape.bottomStart.toPx(size, this).coerceAtLeast(0f)
+                            if (layoutDirection == LayoutDirection.Ltr) {
+                                tr = sTr; br = sBr; tl = sTl; bl = sBl
+                            } else {
+                                tr = sTl; br = sBl; tl = sTr; bl = sBr
+                            }
+                        } else {
+                            tr = radiusPx; br = radiusPx; tl = radiusPx; bl = radiusPx
+                        }
+
+                        val uniformsDirty = uniformCache.needsUpdate(
                             w, h, tr, br, tl, bl, bevelPx, scalePx, aberrationPx,
                             frost, frostPx, specR, specG, specB
-                        ) || innerLayer.renderEffect == null
-                    ) {
-                        innerLayer.renderEffect = LiquidGlassApi33.updateEffect(
-                            shader = shader,
-                            width = w,
-                            height = h,
-                            tr = tr,
-                            br = br,
-                            tl = tl,
-                            bl = bl,
-                            bevel = bevelPx,
-                            scale = scalePx,
-                            aberration = aberrationPx,
-                            frost = frost,
-                            frostPx = frostPx,
-                            specR = specR,
-                            specG = specG,
-                            specB = specB,
-                        ).asComposeRenderEffect()
-                    }
-
-                    if (backdrop.layer.size.width > 0 && backdrop.layer.size.height > 0) {
-                        innerLayer.clip = true
-                        innerLayer.record {
-                            translate(left = bgPos.x - myPos.x, top = bgPos.y - myPos.y) {
-                                drawLayer(backdrop.layer)
-                            }
+                        )
+                        if (uniformsDirty || innerLayer.renderEffect == null) {
+                            innerLayer.renderEffect = LiquidGlassApi33.updateEffect(
+                                shader = shader,
+                                cache = drawState,
+                                width = w,
+                                height = h,
+                                tr = tr,
+                                br = br,
+                                tl = tl,
+                                bl = bl,
+                                bevel = bevelPx,
+                                scale = scalePx,
+                                aberration = aberrationPx,
+                                frost = frost,
+                                frostPx = frostPx,
+                                specR = specR,
+                                specG = specG,
+                                specB = specB,
+                            ).asComposeRenderEffect()
                         }
-                        drawLayer(innerLayer)
+
+                        if (hasBackdrop) {
+                            val needsRecord = !drawState.hasRecorded ||
+                                uniformsDirty ||
+                                drawState.lastVersion != ver ||
+                                drawState.lastTransformVersion != tVer ||
+                                drawState.lastMyPos != myPos ||
+                                drawState.lastBgPos != bgPos
+                            if (needsRecord) {
+                                innerLayer.clip = true
+                                innerLayer.record {
+                                    translate(left = bgPos.x - myPos.x, top = bgPos.y - myPos.y) {
+                                        drawLayer(backdrop.layer)
+                                    }
+                                }
+                                drawState.hasRecorded = true
+                                drawState.lastVersion = ver
+                                drawState.lastTransformVersion = tVer
+                                drawState.lastMyPos = myPos
+                                drawState.lastBgPos = bgPos
+                            }
+                            drawLayer(innerLayer)
+                        }
                     }
                 }
 
@@ -260,6 +386,16 @@ fun Modifier.liquidGlass(
             drawContent()
         }
         .glassRim(shape, c)
+}
+
+internal class LiquidDrawState {
+    var hasRecorded = false
+    var lastVersion = -1
+    var lastTransformVersion = -1
+    var lastMyPos = Offset.Unspecified
+    var lastBgPos = Offset.Unspecified
+    var cachedBlurPx = -1f
+    var cachedBlurEffect: RenderEffect? = null
 }
 
 private class LiquidUniformCache {
@@ -332,6 +468,79 @@ private class LiquidUniformCache {
     }
 }
 
+private tailrec fun Context.findActivityOwner(): LifecycleOwner? = when (this) {
+    is LifecycleOwner -> this
+    is ContextWrapper -> baseContext.findActivityOwner()
+    else -> null
+}
+
+/**
+ * Tracks whether the host activity is started AND the device screen is interactive.
+ * When false (stopped / screen off), glass rendering performs zero work.
+ */
+@Composable
+internal fun rememberGlassActive(context: Context): State<Boolean> {
+    val owner = remember(context) { context.findActivityOwner() }
+    val pm = remember(context) { context.getSystemService(Context.POWER_SERVICE) as? PowerManager }
+    val active = remember(owner, pm) {
+        val started = owner?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
+        val screenOn = pm?.isInteractive != false
+        mutableStateOf(started && screenOn)
+    }
+    DisposableEffect(owner, context, pm) {
+        var started = owner?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
+        var screenOn = pm?.isInteractive != false
+        fun sync() { active.value = started && screenOn }
+
+        val lcObserver = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
+                    started = true
+                    screenOn = pm?.isInteractive != false
+                    sync()
+                }
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> {
+                    started = false
+                    sync()
+                }
+                else -> Unit
+            }
+        }
+        owner?.lifecycle?.addObserver(lcObserver)
+
+        val screenReceiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> { screenOn = false; sync() }
+                    Intent.ACTION_SCREEN_ON -> { screenOn = true; sync() }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                context.registerReceiver(screenReceiver, filter)
+            }
+        } catch (_: Throwable) {
+        }
+
+        onDispose {
+            owner?.lifecycle?.removeObserver(lcObserver)
+            try {
+                context.unregisterReceiver(screenReceiver)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+    return active
+}
+
 @Composable
 internal fun rememberAnimatorEnabled(context: Context): Boolean {
     var enabled by remember(context) { mutableStateOf(readAnimatorEnabled(context)) }
@@ -370,11 +579,47 @@ private fun readAnimatorEnabled(context: Context): Boolean = try {
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private object LiquidGlassApi33 {
+internal object LiquidGlassApi33 {
     fun createShader(): RuntimeShader = RuntimeShader(LIQUID_GLASS_AGSL)
 
     fun updateEffect(
         shader: RuntimeShader,
+        width: Float,
+        height: Float,
+        tr: Float,
+        br: Float,
+        tl: Float,
+        bl: Float,
+        bevel: Float,
+        scale: Float,
+        aberration: Float,
+        frost: Boolean,
+        frostPx: Float,
+        specR: Float,
+        specG: Float,
+        specB: Float,
+    ): RenderEffect = updateEffect(
+        shader = shader,
+        cache = null,
+        width = width,
+        height = height,
+        tr = tr,
+        br = br,
+        tl = tl,
+        bl = bl,
+        bevel = bevel,
+        scale = scale,
+        aberration = aberration,
+        frost = frost,
+        frostPx = frostPx,
+        specR = specR,
+        specG = specG,
+        specB = specB,
+    )
+
+    internal fun updateEffect(
+        shader: RuntimeShader,
+        cache: LiquidDrawState?,
         width: Float,
         height: Float,
         tr: Float,
@@ -400,7 +645,15 @@ private object LiquidGlassApi33 {
         shader.setFloatUniform("specColor", specR, specG, specB)
         val shaderEffect = RenderEffect.createRuntimeShaderEffect(shader, "content")
         return if (frost) {
-            val blurEffect = RenderEffect.createBlurEffect(frostPx, frostPx, Shader.TileMode.CLAMP)
+            val blurEffect = if (cache != null) {
+                if (cache.cachedBlurEffect == null || cache.cachedBlurPx != frostPx) {
+                    cache.cachedBlurPx = frostPx
+                    cache.cachedBlurEffect = RenderEffect.createBlurEffect(frostPx, frostPx, Shader.TileMode.CLAMP)
+                }
+                cache.cachedBlurEffect!!
+            } else {
+                RenderEffect.createBlurEffect(frostPx, frostPx, Shader.TileMode.CLAMP)
+            }
             // Blur the backdrop first, then refract & clip cleanly inside the rounded box.
             RenderEffect.createChainEffect(shaderEffect, blurEffect)
         } else {

@@ -45,6 +45,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.alancruse.wallpaper.canvas.*
 import com.alancruse.wallpaper.settings.LocalAppSettings
 import com.alancruse.wallpaper.ui.components.*
@@ -146,6 +148,8 @@ fun LiveCanvasScreen(
     val sync = syncManager
     val hazeState = remember { HazeState() }
     val liquidBackdrop = rememberLiquidBackdropState()
+    val overlayBackdrop = rememberLiquidBackdropState()
+    val overlaySlot = remember { mutableStateOf<Pair<Any, @Composable () -> Unit>?>(null) }
 
     LaunchedEffect(settings.smoothStrokes) { sync.smoothPaths = settings.smoothStrokes }
 
@@ -172,6 +176,8 @@ fun LiveCanvasScreen(
     var showStickers by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
     var showRooms by remember { mutableStateOf(false) }
+    var showRename by remember { mutableStateOf(false) }
+    var renameDraft by remember { mutableStateOf("") }
     var showPhotoPicker by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var dragEmoji by remember { mutableStateOf<String?>(null) }
@@ -462,6 +468,7 @@ fun LiveCanvasScreen(
 
     BackHandler {
         when {
+            showRename -> showRename = false
             editing != null -> commitText()
             plateEdit != null -> plateEdit = null
             trayOpen -> trayOpen = false
@@ -473,7 +480,14 @@ fun LiveCanvasScreen(
     val bgColor = Color(sync.sharedBackgroundColor.intValue)
     val bgIsLight = bgColor.red * 0.3f + bgColor.green * 0.59f + bgColor.blue * 0.11f > 0.6f
 
-    Box(Modifier.fillMaxSize().background(bgColor).onGloballyPositioned { screenW = it.size.width.toFloat(); screenH = it.size.height.toFloat() }) {
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .liquidBackdrop(overlayBackdrop, enabled = overlaySlot.value != null)
+                .background(bgColor)
+                .onGloballyPositioned { screenW = it.size.width.toFloat(); screenH = it.size.height.toFloat() }
+        ) {
 
         // ═════════ Drawing surface (backdrop source for the glass chrome) ═════════
         Box(Modifier.fillMaxSize().liquidBackdrop(liquidBackdrop)) {
@@ -783,37 +797,113 @@ fun LiveCanvasScreen(
         }
 
         // ═════════ Glass chrome ═════════
+        val chromeFg = if (c.isDark) Color.White else c.textPrimary
         CompositionLocalProvider(LocalHazeState provides hazeState, LocalLiquidBackdrop provides liquidBackdrop) {
+            AnimatedVisibility(
+                chrome && !draggingEl,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                EdgeFades(topExtra = 24.dp, bottomExtra = 32.dp, topAlpha = 0.35f, bottomAlpha = 0.35f)
+            }
+
             AnimatedVisibility(
                 chrome && !draggingEl, enter = fadeIn() + slideInVertically { -it }, exit = fadeOut() + slideOutVertically { -it },
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
-                Row(
-                    Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, { if (editing != null) commitText(); onDone() }, strong = true, contentDescription = "Back", liquid = true)
-                    Spacer(Modifier.width(10.dp))
-                    val room = rooms.firstOrNull { it.roomId == sync.roomId }
+                WithLiquidTransformVersion {
                     Row(
-                        Modifier.weight(1f, fill = false).height(46.dp).liquidGlass(CircleShape, 100.dp, strong = true)
-                            .clickable(enabled = rooms.size > 1) { haptic(Haptic.Tick); showRooms = true }
-                            .padding(horizontal = 14.dp),
+                        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(if (room?.roomType == "group") Icons.Rounded.Group else Icons.Rounded.Favorite, null, tint = c.accent, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(room?.displayName ?: "Canvas", color = c.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                        if (readOnly) { Spacer(Modifier.width(6.dp)); Icon(Icons.Rounded.Visibility, null, tint = c.textMuted, modifier = Modifier.size(16.dp)) }
-                        if (rooms.size > 1) Icon(Icons.Rounded.UnfoldMore, null, tint = c.textMuted, modifier = Modifier.size(18.dp))
-                    }
-                    Spacer(Modifier.weight(0.01f).widthIn(min = 10.dp))
-                    Row(Modifier.liquidGlass(CircleShape, 100.dp, strong = true).padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (!readOnly) {
-                            BareIconButton(Icons.AutoMirrored.Rounded.Undo, { sync.undoLast() }, enabled = sync.canUndo.value, contentDescription = "Undo")
-                            BareIconButton(Icons.AutoMirrored.Rounded.Redo, { sync.redoLast() }, enabled = sync.canRedo.value, contentDescription = "Redo")
+                        val backSrc = remember { MutableInteractionSource() }
+                        Box(
+                            Modifier
+                                .pressScale(backSrc)
+                                .size(46.dp)
+                                .liquidGlass(
+                                    shape = CircleShape,
+                                    cornerRadius = 23.dp,
+                                    strong = true,
+                                    bevel = 15.dp,
+                                    refraction = 22.dp,
+                                    aberration = 2.dp,
+                                    frost = true,
+                                )
+                                .clickable(backSrc, null) {
+                                    haptic(Haptic.Tick)
+                                    if (editing != null) commitText()
+                                    onDone()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = chromeFg, modifier = Modifier.size(22.dp))
                         }
-                        BareIconButton(Icons.Rounded.MoreHoriz, { showMore = true }, contentDescription = "More")
+                        Spacer(Modifier.width(10.dp))
+                        val room = rooms.firstOrNull { it.roomId == sync.roomId }
+                        val displayName = sync.sharedRoomName.value ?: room?.displayName ?: "Canvas"
+                        Row(
+                            Modifier
+                                .weight(1f, fill = false)
+                                .height(46.dp)
+                                .liquidGlass(
+                                    shape = CircleShape,
+                                    cornerRadius = 100.dp,
+                                    strong = true,
+                                    bevel = 15.dp,
+                                    refraction = 22.dp,
+                                    aberration = 2.dp,
+                                    frost = true,
+                                )
+                                .clickable(enabled = !readOnly || rooms.size > 1) {
+                                    haptic(Haptic.Tick)
+                                    if (!readOnly) {
+                                        renameDraft = sync.sharedRoomName.value ?: ""
+                                        showRename = true
+                                    } else if (rooms.size > 1) {
+                                        showRooms = true
+                                    }
+                                }
+                                .padding(start = 14.dp, end = if (rooms.size > 1) 6.dp else 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(if (room?.roomType == "group") Icons.Rounded.Group else Icons.Rounded.Favorite, null, tint = c.accent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(displayName, color = chromeFg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            if (readOnly) { Spacer(Modifier.width(6.dp)); Icon(Icons.Rounded.Visibility, null, tint = if (c.isDark) Color.White.copy(alpha = 0.7f) else c.textMuted, modifier = Modifier.size(16.dp)) }
+                            if (rooms.size > 1) {
+                                Spacer(Modifier.width(2.dp))
+                                Box(
+                                    Modifier.size(34.dp).clip(CircleShape).clickable { haptic(Haptic.Tick); showRooms = true },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.UnfoldMore, "Switch canvas", tint = if (c.isDark) Color.White.copy(alpha = 0.7f) else c.textMuted, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.weight(0.01f).widthIn(min = 10.dp))
+                        Row(
+                            Modifier
+                                .height(46.dp)
+                                .liquidGlass(
+                                    shape = CircleShape,
+                                    cornerRadius = 100.dp,
+                                    strong = true,
+                                    bevel = 15.dp,
+                                    refraction = 22.dp,
+                                    aberration = 2.dp,
+                                    frost = true,
+                                )
+                                .padding(horizontal = 3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (!readOnly) {
+                                CanvasBarIconButton(Icons.AutoMirrored.Rounded.Undo, { sync.undoLast() }, enabled = sync.canUndo.value, tint = chromeFg, contentDescription = "Undo")
+                                CanvasBarIconButton(Icons.AutoMirrored.Rounded.Redo, { sync.redoLast() }, enabled = sync.canRedo.value, tint = chromeFg, contentDescription = "Redo")
+                            }
+                            CanvasBarIconButton(Icons.Rounded.MoreHoriz, { showMore = true }, tint = chromeFg, contentDescription = "More")
+                        }
                     }
                 }
             }
@@ -824,13 +914,27 @@ fun LiveCanvasScreen(
                     CircularProgressIndicator(Modifier.size(22.dp), color = c.accent, strokeWidth = 2.dp)
                 }
                 AnimatedVisibility(chrome && (viewScale != 1f || viewOffset != Offset.Zero), enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
-                    Row(
-                        Modifier.liquidGlass(CircleShape, 100.dp, strong = true).clickable { haptic(Haptic.Tick); resetView() }.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.ZoomOutMap, null, tint = c.textPrimary, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("${(viewScale * 100).toInt()}%", color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    WithLiquidTransformVersion {
+                        Row(
+                            Modifier
+                                .height(36.dp)
+                                .liquidGlass(
+                                    shape = CircleShape,
+                                    cornerRadius = 100.dp,
+                                    strong = true,
+                                    bevel = 12.dp,
+                                    refraction = 17.dp,
+                                    aberration = 1.5.dp,
+                                    frost = true,
+                                )
+                                .clickable { haptic(Haptic.Tick); resetView() }
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.ZoomOutMap, null, tint = chromeFg, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("${(viewScale * 100).toInt()}%", color = chromeFg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
@@ -845,69 +949,73 @@ fun LiveCanvasScreen(
                     enter = fadeIn(tween(160)) + scaleIn(spring(0.7f, 500f), 0.85f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)),
                     exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.9f)
                 ) {
-                    Column(
-                        Modifier.padding(horizontal = 14.dp).padding(bottom = 10.dp).widthIn(max = 420.dp)
-                            .liquidGlass(RoundedCornerShape(28.dp), 28.dp, strong = true).padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        when (tool) {
-                            Tool.PEN, Tool.TEXT -> {
-                                ColorRow(penColor) { penColor = it; haptic(Haptic.Tick) }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (tool == Tool.PEN) SizeDots(WidthSteps, penWidth, penColor) { penWidth = it; settings.defaultBrush = it }
-                                    else SizeDots(TextSteps, textSize, penColor, icon = Icons.Rounded.FormatSize) { textSize = it }
-                                    Spacer(Modifier.width(12.dp))
-                                    Icon(Icons.Rounded.Opacity, null, tint = c.textMuted, modifier = Modifier.size(18.dp))
-                                    Slider(
-                                        penAlpha, { penAlpha = it }, valueRange = 0.1f..1f, modifier = Modifier.weight(1f).height(28.dp),
-                                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = c.accent, inactiveTrackColor = c.textPrimary.copy(alpha = 0.15f))
-                                    )
+                    WithLiquidTransformVersion {
+                        Column(
+                            Modifier.padding(horizontal = 14.dp).padding(bottom = 10.dp).widthIn(max = 420.dp)
+                                .liquidGlass(RoundedCornerShape(28.dp), 28.dp, strong = true).padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            when (tool) {
+                                Tool.PEN, Tool.TEXT -> {
+                                    ColorRow(penColor) { penColor = it; haptic(Haptic.Tick) }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (tool == Tool.PEN) SizeDots(WidthSteps, penWidth, penColor) { penWidth = it; settings.defaultBrush = it }
+                                        else SizeDots(TextSteps, textSize, penColor, icon = Icons.Rounded.FormatSize) { textSize = it }
+                                        Spacer(Modifier.width(12.dp))
+                                        Icon(Icons.Rounded.Opacity, null, tint = c.textMuted, modifier = Modifier.size(18.dp))
+                                        Slider(
+                                            penAlpha, { penAlpha = it }, valueRange = 0.1f..1f, modifier = Modifier.weight(1f).height(28.dp),
+                                            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = c.accent, inactiveTrackColor = c.textPrimary.copy(alpha = 0.15f))
+                                        )
+                                    }
                                 }
+                                Tool.ERASER -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                    BareIconButton(Icons.Rounded.Gesture, { eraseWhole = false }, active = !eraseWhole, size = 40.dp)
+                                    Spacer(Modifier.width(6.dp))
+                                    BareIconButton(Icons.Rounded.TouchApp, { eraseWhole = true }, active = eraseWhole, size = 40.dp)
+                                    Spacer(Modifier.width(14.dp))
+                                    if (!eraseWhole) SizeDots(listOf(14f, 28f, 48f, 72f), eraserWidth, c.textPrimary) { eraserWidth = it }
+                                }
+                                Tool.MOVE -> {}
                             }
-                            Tool.ERASER -> Row(verticalAlignment = Alignment.CenterVertically) {
-                                BareIconButton(Icons.Rounded.Gesture, { eraseWhole = false }, active = !eraseWhole, size = 40.dp)
-                                Spacer(Modifier.width(6.dp))
-                                BareIconButton(Icons.Rounded.TouchApp, { eraseWhole = true }, active = eraseWhole, size = 40.dp)
-                                Spacer(Modifier.width(14.dp))
-                                if (!eraseWhole) SizeDots(listOf(14f, 28f, 48f, 72f), eraserWidth, c.textPrimary) { eraserWidth = it }
-                            }
-                            Tool.MOVE -> {}
                         }
                     }
                 }
 
                 AnimatedVisibility(chrome && !draggingEl && editing == null && plateEdit == null, enter = fadeIn() + slideInVertically { it }, exit = fadeOut() + slideOutVertically { it }) {
-                    val tools = listOf(Tool.MOVE, Tool.PEN, Tool.ERASER, Tool.TEXT)
-                    LiquidGlassBar(
-                        items = listOf(
-                            LiquidBarItem(Icons.Rounded.PanTool, contentDescription = "Move"),
-                            LiquidBarItem(Icons.Rounded.Brush, contentDescription = "Draw"),
-                            LiquidBarItem(Icons.Rounded.AutoFixNormal, contentDescription = "Erase"),
-                            LiquidBarItem(Icons.Rounded.Title, contentDescription = "Text"),
-                            LiquidBarItem(Icons.Rounded.AddReaction, contentDescription = "Sticker", selectable = false) {
+                    WithLiquidTransformVersion {
+                        val tools = listOf(Tool.MOVE, Tool.PEN, Tool.ERASER, Tool.TEXT)
+                        LiquidGlassBar(
+                            items = listOf(
+                                LiquidBarItem(Icons.Rounded.PanTool, contentDescription = "Move"),
+                                LiquidBarItem(Icons.Rounded.Brush, contentDescription = "Draw"),
+                                LiquidBarItem(Icons.Rounded.AutoFixNormal, contentDescription = "Erase"),
+                                LiquidBarItem(Icons.Rounded.Title, contentDescription = "Text"),
+                                LiquidBarItem(Icons.Rounded.AddReaction, contentDescription = "Sticker", selectable = false) {
+                                    if (editing != null) commitText()
+                                    showStickers = true
+                                },
+                                LiquidBarItem(Icons.Rounded.AddPhotoAlternate, contentDescription = "Image", selectable = false) {
+                                    if (editing != null) commitText()
+                                    showPhotoPicker = true
+                                },
+                            ),
+                            selected = tools.indexOf(tool),
+                            onSelect = { idx ->
+                                val t = tools[idx]
                                 if (editing != null) commitText()
-                                showStickers = true
+                                if (tool == t) trayOpen = !trayOpen && t != Tool.MOVE
+                                else { tool = t; trayOpen = false }
                             },
-                            LiquidBarItem(Icons.Rounded.AddPhotoAlternate, contentDescription = "Image", selectable = false) {
-                                if (editing != null) commitText()
-                                showPhotoPicker = true
-                            },
-                        ),
-                        selected = tools.indexOf(tool),
-                        onSelect = { idx ->
-                            val t = tools[idx]
-                            if (editing != null) commitText()
-                            if (tool == t) trayOpen = !trayOpen && t != Tool.MOVE
-                            else { tool = t; trayOpen = false }
-                        },
-                        shape = CircleShape,
-                        cornerRadius = 100.dp,
-                        strong = true,
-                        itemSize = 48.dp,
-                        innerPadding = 5.dp,
-                        itemSpacing = 2.dp,
-                        iconSize = 23.dp,
-                    )
+                            shape = CircleShape,
+                            cornerRadius = 100.dp,
+                            strong = true,
+                            itemSize = 48.dp,
+                            innerPadding = 5.dp,
+                            itemSpacing = 2.dp,
+                            iconSize = 23.dp,
+                        )
+                    }
                 }
             }
 
@@ -1280,13 +1388,101 @@ fun LiveCanvasScreen(
                 nc.restore()
             }
         }
+        } // end of the backdrop-source box; the confirm overlay below refracts it
+        val activeOverlay = overlaySlot.value
+        if (activeOverlay != null) {
+            CompositionLocalProvider(LocalLiquidBackdrop provides overlayBackdrop, LocalHazeState provides null) {
+                Box(Modifier.fillMaxSize()) {
+                    activeOverlay.second()
+                }
+            }
+        }
     }
 
-    if (confirmClear) TimedConfirmDialog(
-        title = "Clear canvas?", message = "", confirmLabel = "Clear", waitSeconds = 3,
-        onConfirm = { confirmClear = false; sync.clearCanvas(); haptic(Haptic.Reject) },
-        onDismiss = { confirmClear = false }
-    )
+    if (showRename) {
+        val room = rooms.firstOrNull { it.roomId == sync.roomId }
+        val defaultName = room?.displayName ?: "Canvas"
+        val pop = remember { Animatable(0.85f) }
+        val fr = remember { FocusRequester() }
+        LaunchedEffect(Unit) { pop.animateTo(1f, Motion.bouncy()) }
+        fun saveRename() {
+            sync.setRoomName(renameDraft)
+            haptic(Haptic.Confirm)
+            showRename = false
+        }
+        Dialog(onDismissRequest = { showRename = false }) {
+            ConfigureGlassDialogWindow()
+            CompositionLocalProvider(LocalLiquidBackdrop provides null, LocalHazeState provides null) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            scaleX = pop.value
+                            scaleY = pop.value
+                            alpha = ((pop.value - 0.85f) / 0.15f).coerceIn(0f, 1f)
+                        }
+                        .liquidGlass(RoundedCornerShape(30.dp), 30.dp)
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Text(
+                        "Canvas name",
+                        color = c.textPrimary,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    GlassTextField(
+                        value = renameDraft,
+                        onValueChange = { if (it.length <= 30) renameDraft = it },
+                        placeholder = defaultName,
+                        modifier = Modifier.focusRequester(fr),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Words,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { saveRename() }),
+                        trailing = if (renameDraft.isNotEmpty()) {
+                            {
+                                BareIconButton(
+                                    Icons.Rounded.Close,
+                                    { renameDraft = "" },
+                                    size = 38.dp,
+                                    tint = c.textMuted,
+                                    contentDescription = "Reset",
+                                )
+                            }
+                        } else null,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AccentButton(
+                            onClick = { showRename = false },
+                            modifier = Modifier.weight(1f),
+                            text = "Cancel",
+                            height = 50.dp,
+                            secondary = true,
+                        )
+                        AccentButton(
+                            onClick = { saveRename() },
+                            modifier = Modifier.weight(1f),
+                            text = "Save",
+                            height = 50.dp,
+                        )
+                    }
+                }
+            }
+        }
+        LaunchedEffect(Unit) { fr.requestFocus(); keyboard?.show() }
+    }
+
+    if (confirmClear) {
+        CompositionLocalProvider(LocalGlassOverlayHost provides overlaySlot) {
+            TimedConfirmDialog(
+                title = "Clear canvas?", message = "", confirmLabel = "Clear", waitSeconds = 3,
+                onConfirm = { confirmClear = false; sync.clearCanvas(); haptic(Haptic.Reject) },
+                onDismiss = { confirmClear = false }
+            )
+        }
+    }
 }
 
 @Composable
@@ -1733,5 +1929,51 @@ private fun StickerMarket(
                 }
             }
         }
+    }
+}
+
+/**
+ * Ticks [LocalLiquidTransformVersion] while an [AnimatedVisibility] slide/scale transition runs
+ * and once more on settle, so floating liquid-glass pills always re-sample the settled backdrop.
+ */
+@Composable
+private fun AnimatedVisibilityScope.WithLiquidTransformVersion(
+    content: @Composable () -> Unit,
+) {
+    val transformVersion = remember { mutableIntStateOf(0) }
+    LaunchedEffect(transition.currentState, transition.targetState) {
+        while (transition.isRunning || transition.currentState != transition.targetState) {
+            withFrameNanos { transformVersion.intValue++ }
+        }
+        transformVersion.intValue++
+    }
+    CompositionLocalProvider(LocalLiquidTransformVersion provides transformVersion) {
+        content()
+    }
+}
+
+/**
+ * Icon action matching [LiquidGlassBar]'s item style for use inside a shared liquid-glass capsule.
+ */
+@Composable
+private fun CanvasBarIconButton(
+    icon: ImageVector,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    tint: Color = Color.White,
+    contentDescription: String? = null,
+) {
+    val src = remember { MutableInteractionSource() }
+    val haptic = rememberHaptics()
+    Box(
+        Modifier
+            .pressScale(src, 0.9f)
+            .size(40.dp)
+            .clip(CircleShape)
+            .alpha(if (enabled) 1f else 0.3f)
+            .clickable(src, null, enabled = enabled) { haptic(Haptic.Tick); onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription, tint = tint, modifier = Modifier.size(21.dp))
     }
 }

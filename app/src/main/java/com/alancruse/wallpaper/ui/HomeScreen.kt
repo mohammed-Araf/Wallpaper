@@ -1,11 +1,9 @@
 package com.alancruse.wallpaper.ui
 
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -14,7 +12,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,17 +23,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alancruse.wallpaper.settings.AccentOption
@@ -48,8 +50,7 @@ import com.alancruse.wallpaper.update.UpdateStatus
 import com.alancruse.wallpaper.wallpaper.CanvasRenderer
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.haze
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @Composable
 fun HomeScreen(
@@ -76,33 +77,51 @@ fun HomeScreen(
     var showAdd by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf<CanvasRoom?>(null) }
 
+    val bgBackdrop = rememberLiquidBackdropState()
+    val overlayBackdrop = rememberLiquidBackdropState()
+    val overlaySlot = remember { mutableStateOf<Pair<Any, @Composable () -> Unit>?>(null) }
+    val bakedTileCache = remember { mutableStateMapOf<String, Pair<BakedTileKey, ImageBitmap>>() }
+
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().haze(haze).liquidBackdrop(liquidBackdrop)) {
-            AmbientBackground()
-            val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(160.dp),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topInset + 12.dp, bottom = 140.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                if (rooms.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyState(isPaired, onPair, onGroups) }
-                itemsIndexed(rooms, key = { _, r -> r.roomId }) { i, room ->
-                    Box(Modifier.animateItem().enterAnim(i + 1)) { CanvasTile(
-                        room = room,
-                        isHome = room.roomId == homeRoomId,
-                        isLock = room.roomId == lockRoomId,
-                        thumbVersion = thumbVersion,
-                        onClick = { onOpenCanvas(room) },
-                        onLongClick = { actionsFor = room },
-                    ) }
+        Box(Modifier.fillMaxSize().liquidBackdrop(overlayBackdrop, enabled = overlaySlot.value != null)) {
+            Box(Modifier.fillMaxSize().haze(haze).liquidBackdrop(liquidBackdrop)) {
+                Box(Modifier.fillMaxSize().liquidBackdrop(bgBackdrop)) {
+                    AmbientBackground()
+                }
+                val sysBars = WindowInsets.systemBars.asPaddingValues()
+                val topInset = sysBars.calculateTopPadding()
+                val bottomInset = sysBars.calculateBottomPadding()
+                CompositionLocalProvider(LocalLiquidBackdrop provides bgBackdrop) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(160.dp),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topInset + 12.dp, bottom = bottomInset + 120.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        if (rooms.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyState(isPaired, onPair, onGroups) }
+                        itemsIndexed(rooms, key = { _, r -> r.roomId }) { i, room ->
+                            Box(Modifier.animateItem().enterAnim(i + 1)) {
+                                CanvasTile(
+                                    room = room,
+                                    isHome = room.roomId == homeRoomId,
+                                    isLock = room.roomId == lockRoomId,
+                                    thumbVersion = thumbVersion,
+                                    bakedTileCache = bakedTileCache,
+                                    onClick = { onOpenCanvas(room) },
+                                    onLongClick = { actionsFor = room },
+                                )
+                            }
+                        }
+                    }
                 }
             }
-        }
 
-        CompositionLocalProvider(LocalHazeState provides haze, LocalLiquidBackdrop provides liquidBackdrop) {
-            val updateStatus = UpdateManager.status
+            // Above scrolling grid, below floating controls and sheets.
+            EdgeFades()
+
+            CompositionLocalProvider(LocalHazeState provides haze, LocalLiquidBackdrop provides liquidBackdrop) {
+                val updateStatus = UpdateManager.status
             val pillLabel = when (updateStatus) {
                 is UpdateStatus.Downloading -> "Updating to ${updateStatus.release.versionName}…"
                 is UpdateStatus.Installing -> "Updating to ${updateStatus.release.versionName}…"
@@ -191,22 +210,34 @@ fun HomeScreen(
             }
 
             GlassSheet(showAdd, { showAdd = false }) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-                    if (!isPaired) SheetAction(Icons.Rounded.Favorite, "Partner", { showAdd = false; onPair() }, Modifier.weight(1f))
-                    SheetAction(Icons.Rounded.GroupAdd, "Group", { showAdd = false; onGroups() }, Modifier.weight(1f))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+                        if (!isPaired) SheetAction(Icons.Rounded.Favorite, "Partner", { showAdd = false; onPair() }, Modifier.weight(1f))
+                        SheetAction(Icons.Rounded.GroupAdd, "Group", { showAdd = false; onGroups() }, Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        val activeOverlay = overlaySlot.value
+        if (activeOverlay != null) {
+            CompositionLocalProvider(LocalLiquidBackdrop provides overlayBackdrop, LocalHazeState provides null) {
+                Box(Modifier.fillMaxSize()) {
+                    activeOverlay.second()
                 }
             }
         }
 
         leaving?.let { r ->
-            TimedConfirmDialog(
-                title = "Leave ${r.displayName}?",
-                message = "",
-                confirmLabel = "Leave",
-                waitSeconds = 3,
-                onConfirm = { leaving = null; r.groupId?.let(onLeaveGroup) },
-                onDismiss = { leaving = null }
-            )
+            CompositionLocalProvider(LocalGlassOverlayHost provides overlaySlot) {
+                TimedConfirmDialog(
+                    title = "Leave ${r.displayName}?",
+                    message = "",
+                    confirmLabel = "Leave",
+                    waitSeconds = 3,
+                    onConfirm = { leaving = null; r.groupId?.let(onLeaveGroup) },
+                    onDismiss = { leaving = null }
+                )
+            }
         }
     }
 }
@@ -219,62 +250,189 @@ private fun Modifier.combinedClickableNoRipple(onClick: () -> Unit): Modifier {
     return this.pressScale(src, 0.95f).combinedClickable(src, null) { haptic(Haptic.Confirm); onClick() }
 }
 
+private data class BakedTileKey(
+    val roomId: String,
+    val thumbVersion: Int,
+    val thumbId: Int,
+    val w: Int,
+    val h: Int,
+    val isDark: Boolean,
+    val isOled: Boolean,
+    val glassBlur: Boolean,
+    val animatorEnabled: Boolean,
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CanvasTile(
-    room: CanvasRoom, isHome: Boolean, isLock: Boolean, thumbVersion: Int,
-    onClick: () -> Unit, onLongClick: () -> Unit,
+    room: CanvasRoom,
+    isHome: Boolean,
+    isLock: Boolean,
+    thumbVersion: Int,
+    bakedTileCache: MutableMap<String, Pair<BakedTileKey, ImageBitmap>>,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val c = LocalWallpaperColors.current
     val settings = LocalAppSettings.current
     val context = LocalContext.current
+    val density = LocalDensity.current
     val haptic = rememberHaptics()
     val src = remember { MutableInteractionSource() }
+    val animatorEnabled = rememberAnimatorEnabled(context)
+
     var thumb by remember(room.roomId) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(room.roomId, thumbVersion) {
-        thumb = withContext(Dispatchers.IO) {
-            val f = CanvasRenderer.thumbFile(context, room.roomId)
-            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
-        } ?: thumb
+        thumb = CanvasRenderer.loadOrRenderThumbnail(context, room.roomId)?.asImageBitmap()
     }
+
     val shape = RoundedCornerShape(30.dp)
     val tileBackdrop = rememberLiquidBackdropState()
-    val blurMod = if (Build.VERSION.SDK_INT >= 31 && settings.glassBlur) {
-        Modifier.blur(14.dp, BlurredEdgeTreatment.Rectangle)
-    } else {
-        Modifier
-    }
     val pillText = c.tilePillText
     val pillTint = c.tilePillTint
 
-    Box(
-        Modifier.fillMaxWidth().aspectRatio(0.62f).pressScale(src, 0.96f)
-            .combinedClickable(src, null, onLongClick = { haptic(Haptic.Confirm); onLongClick() }) { haptic(Haptic.Tick); onClick() }
-    ) {
-        // Blurred thumbnail / fallback gradient recorded as this tile's liquid backdrop.
-        Box(
-            Modifier.fillMaxSize().clip(shape).liquidBackdrop(tileBackdrop).then(blurMod)
-        ) {
-            val t = thumb
-            if (t != null) {
-                Image(t, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            } else {
-                Box(
-                    Modifier.fillMaxSize()
-                        .background(Brush.linearGradient(listOf(c.accent.copy(alpha = 0.45f), c.accent.copy(alpha = 0.10f)))),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(if (room.roomType == "group") Icons.Rounded.Group else Icons.Rounded.Favorite, null, tint = c.textPrimary.copy(alpha = 0.6f), modifier = Modifier.size(44.dp))
-                }
+    var tileSize by remember { mutableStateOf(IntSize.Zero) }
+    val t = thumb
+    val key = if (t != null && tileSize.width > 0 && tileSize.height > 0) {
+        BakedTileKey(
+            roomId = room.roomId,
+            thumbVersion = thumbVersion,
+            thumbId = System.identityHashCode(t),
+            w = tileSize.width,
+            h = tileSize.height,
+            isDark = c.isDark,
+            isOled = c.isOled,
+            glassBlur = settings.glassBlur,
+            animatorEnabled = animatorEnabled,
+        )
+    } else null
+
+    val cachedBaked = key?.let { k -> bakedTileCache[room.roomId]?.takeIf { it.first == k }?.second }
+
+    val frostLayer = rememberGraphicsLayer()
+    val refractLayer = rememberGraphicsLayer()
+    val bakeLayer = rememberGraphicsLayer()
+    val shader = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) LiquidGlassApi33.createShader() else null
+    }
+
+    if (key != null && cachedBaked == null) {
+        LaunchedEffect(key) {
+            // Wait one frame so drawWithContent records bakeLayer at this key's size.
+            withFrameNanos { }
+            if (bakeLayer.size.width > 0 && bakeLayer.size.height > 0) {
+                val bmp = bakeLayer.toImageBitmap()
+                bakedTileCache[room.roomId] = key to bmp
             }
         }
+    }
 
-        // Full-tile liquid-glass surface refracting the blurred thumbnail, plus bottom name pill.
-        CompositionLocalProvider(LocalLiquidBackdrop provides tileBackdrop, LocalHazeState provides null) {
+    val blur8Px = with(density) { 8.dp.toPx() }.coerceAtLeast(1f)
+    val radiusPx = with(density) { 30.dp.toPx() }.coerceAtLeast(0f)
+    val bevelPx = with(density) { 20.dp.toPx() }.coerceAtLeast(0f)
+    val scalePx = with(density) { 28.dp.toPx() }.coerceAtLeast(0f)
+    val aberrationPx = with(density) { 2.5.dp.toPx() }.coerceAtLeast(0f)
+    val frost3Px = with(density) { 3.dp.toPx() }.coerceAtLeast(1f)
+    val tileTint = (if (c.isOled) Color(0x66101012) else if (c.isDark) Color(0x8F382416) else Color(0xB3FFF6EA)).copy(alpha = 0.25f)
+    val specColor = if (c.isOled) Color.White else Color(0xFFF5E6CC)
+
+    Box(
+        Modifier.fillMaxWidth().aspectRatio(0.62f).pressScale(src, 0.96f)
+            .onSizeChanged { tileSize = it }
+            .combinedClickable(src, null, onLongClick = { haptic(Haptic.Confirm); onLongClick() }) { haptic(Haptic.Tick); onClick() }
+    ) {
+        if (t != null) {
+            // Real canvas thumbnail: baked once per (thumbnail version, size) as thumbnail -> 8dp frost -> refraction -> tint.
             Box(
-                Modifier.fillMaxSize().liquidGlass(shape, 30.dp, tint = c.glassFill.copy(alpha = 0.25f))
-            )
+                Modifier
+                    .fillMaxSize()
+                    .glassShadowAndClip(shape, false, c.isDark, c.glassShadow)
+                    .liquidBackdrop(tileBackdrop)
+                    .drawWithContent {
+                        val baked = cachedBaked
+                        if (baked != null) {
+                            drawImage(baked)
+                        } else if (size.width > 0f && size.height > 0f) {
+                            val w = size.width
+                            val h = size.height
+                            val cropScale = maxOf(w / t.width.toFloat(), h / t.height.toFloat())
+                            val dw = (t.width * cropScale).roundToInt()
+                            val dh = (t.height * cropScale).roundToInt()
+                            val dx = ((w - dw) * 0.5f).roundToInt()
+                            val dy = ((h - dh) * 0.5f).roundToInt()
 
+                            frostLayer.renderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && settings.glassBlur) {
+                                android.graphics.RenderEffect
+                                    .createBlurEffect(blur8Px, blur8Px, android.graphics.Shader.TileMode.CLAMP)
+                                    .asComposeRenderEffect()
+                            } else {
+                                null
+                            }
+                            frostLayer.clip = true
+                            frostLayer.record {
+                                drawImage(
+                                    image = t,
+                                    dstOffset = IntOffset(dx, dy),
+                                    dstSize = IntSize(dw, dh),
+                                    filterQuality = FilterQuality.High,
+                                )
+                            }
+
+                            refractLayer.renderEffect = if (
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                settings.glassBlur &&
+                                animatorEnabled &&
+                                shader != null
+                            ) {
+                                LiquidGlassApi33.updateEffect(
+                                    shader = shader,
+                                    width = w,
+                                    height = h,
+                                    tr = radiusPx,
+                                    br = radiusPx,
+                                    tl = radiusPx,
+                                    bl = radiusPx,
+                                    bevel = bevelPx,
+                                    scale = scalePx,
+                                    aberration = aberrationPx,
+                                    frost = true,
+                                    frostPx = frost3Px,
+                                    specR = specColor.red,
+                                    specG = specColor.green,
+                                    specB = specColor.blue,
+                                ).asComposeRenderEffect()
+                            } else {
+                                null
+                            }
+                            refractLayer.clip = true
+                            refractLayer.record {
+                                drawLayer(frostLayer)
+                            }
+
+                            bakeLayer.clip = true
+                            bakeLayer.record {
+                                drawLayer(refractLayer)
+                                drawRect(Color.Black.copy(alpha = 0.08f))
+                                drawRect(tileTint)
+                            }
+                            drawLayer(bakeLayer)
+                        }
+                        drawContent()
+                    }
+                    .glassRim(shape, c)
+            )
+        } else {
+            // Empty canvas: plain glass (same as the dock), no accent/purple gradient.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .liquidBackdrop(tileBackdrop)
+                    .liquidGlass(shape, 30.dp, strong = true)
+            )
+        }
+
+        // Bottom name pill refracts the baked/plain tile surface.
+        CompositionLocalProvider(LocalLiquidBackdrop provides tileBackdrop, LocalHazeState provides null) {
             Row(
                 Modifier.align(Alignment.BottomCenter).padding(10.dp)
                     .liquidGlass(CircleShape, 100.dp, strong = true, tint = pillTint)

@@ -4,8 +4,10 @@ import android.content.Intent
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.*
@@ -58,9 +60,18 @@ fun GroupScreen(
     }
 
     LiquidScreen {
-        Column(Modifier.fillMaxSize().imePadding()) {
-            GlassTopBar("Groups", onBack)
-            Column(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Box(Modifier.fillMaxSize()) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
+                    .statusBarsPadding()
+                    .padding(top = 74.dp, start = 16.dp, end = 16.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
                 AnimatedContent(created, label = "create") { cr ->
                     if (cr == null) {
                         GlassTextField(
@@ -123,6 +134,10 @@ fun GroupScreen(
                     }
                 }
             }
+
+            EdgeFades(topExtra = 76.dp, bottomExtra = 32.dp)
+
+            GlassTopBar("Groups", onBack, modifier = Modifier.align(Alignment.TopCenter))
         }
     }
 }

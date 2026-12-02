@@ -360,19 +360,20 @@ fun PermissionsScreen(onDone: () -> Unit, onBack: (() -> Unit)? = null) {
     }
 
     LiquidScreen {
-        Column(Modifier.fillMaxSize().navigationBarsPadding()) {
-            GlassTopBar(null, onBack)
+        val sysBars = WindowInsets.systemBars.asPaddingValues()
+        val topInset = sysBars.calculateTopPadding()
+        val bottomInset = sysBars.calculateBottomPadding()
+        val all = remember(tick) { AppPermissions.allGranted(ctx) }
+        Box(Modifier.fillMaxSize()) {
             Column(
                 Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                    .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 12.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = topInset + 64.dp, bottom = bottomInset + 96.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                Spacer(Modifier.height(if (onBack == null) 24.dp else 0.dp))
+                Spacer(Modifier.height(if (onBack == null) 16.dp else 0.dp))
                 AppLogo(84.dp, Modifier.enterAnim(0))
                 Text("Permissions", color = c.textPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
                 Spacer(Modifier.height(4.dp))
@@ -395,13 +396,17 @@ fun PermissionsScreen(onDone: () -> Unit, onBack: (() -> Unit)? = null) {
                     }
                 }
             }
-            val all = remember(tick) { AppPermissions.allGranted(ctx) }
+
+            EdgeFades(topExtra = 64.dp, bottomExtra = 96.dp)
+
+            GlassTopBar(null, onBack, modifier = Modifier.align(Alignment.TopCenter))
+
             AccentButton(
                 onClick = {
                     if (all) onDone()
                     else activePermId = perms.firstOrNull { !it.granted(ctx) }?.id
                 },
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(16.dp),
                 text = if (all) "Continue" else "Enable all to continue",
                 icon = if (all) Icons.Rounded.Check else null,
                 enabled = all,
@@ -447,18 +452,19 @@ private fun PermissionRedirectDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         ConfigureGlassDialogWindow()
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .graphicsLayer {
-                    scaleX = pop.value
-                    scaleY = pop.value
-                    alpha = ((pop.value - 0.85f) / 0.15f).coerceIn(0f, 1f)
-                }
-                .liquidGlass(RoundedCornerShape(30.dp), 30.dp)
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
+        CompositionLocalProvider(LocalLiquidBackdrop provides null, LocalHazeState provides null) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = pop.value
+                        scaleY = pop.value
+                        alpha = ((pop.value - 0.85f) / 0.15f).coerceIn(0f, 1f)
+                    }
+                    .liquidGlass(RoundedCornerShape(30.dp), 30.dp)
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
             Box(
                 Modifier
                     .size(56.dp)
@@ -500,6 +506,7 @@ private fun PermissionRedirectDialog(
             ) {
                 Text("Not now", color = c.textSecondary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             }
+        }
         }
     }
 }

@@ -84,13 +84,18 @@ fun PairingScreen(
     val pulse by rememberInfiniteTransition(label = "p").animateFloat(0.35f, 1f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "a")
 
     LiquidScreen {
-        Column(Modifier.fillMaxSize().imePadding()) {
-            GlassTopBar(null, onBack) {
-                if (onDeveloperBypass != null) BareIconButton(Icons.Rounded.DeveloperMode, onDeveloperBypass, tint = c.accent, contentDescription = "Developer")
-            }
+        Box(Modifier.fillMaxSize()) {
             Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
+                    .statusBarsPadding()
+                    .padding(top = 68.dp, start = 16.dp, end = 16.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 // My code
                 Column(
@@ -143,6 +148,12 @@ fun PairingScreen(
                         BareIconButton(Icons.AutoMirrored.Rounded.ArrowForward, onSkipToGroups, size = 40.dp)
                     }
                 }
+            }
+
+            EdgeFades(topExtra = 68.dp, bottomExtra = 32.dp)
+
+            GlassTopBar(null, onBack, modifier = Modifier.align(Alignment.TopCenter)) {
+                if (onDeveloperBypass != null) BareIconButton(Icons.Rounded.DeveloperMode, onDeveloperBypass, tint = c.accent, contentDescription = "Developer")
             }
         }
     }

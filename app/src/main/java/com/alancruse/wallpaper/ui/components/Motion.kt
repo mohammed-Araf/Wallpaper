@@ -44,10 +44,18 @@ fun Modifier.enterAnim(index: Int = 0, rise: Float = 24f): Modifier = composed {
 }
 
 /** Drag down to dismiss; dragging up rubber-bands. */
-fun Modifier.dragToDismiss(onDismiss: () -> Unit): Modifier = composed {
+fun Modifier.dragToDismiss(
+    onDismiss: () -> Unit,
+    onTransformChange: (() -> Unit)? = null,
+): Modifier = composed {
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }
     val threshold = with(LocalDensity.current) { 120.dp.toPx() }
+    if (onTransformChange != null) {
+        LaunchedEffect(offset, onTransformChange) {
+            snapshotFlow { offset.value }.collect { onTransformChange() }
+        }
+    }
     this
         .graphicsLayer { translationY = offset.value }
         .draggable(

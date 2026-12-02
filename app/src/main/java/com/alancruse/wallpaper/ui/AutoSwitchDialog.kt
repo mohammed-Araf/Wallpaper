@@ -59,6 +59,7 @@ fun AutoSwitchDialog(
 
     Dialog(onDismissRequest = { if (step == 0) saveAndClose() else step = 0 }) {
         ConfigureGlassDialogWindow()
+        CompositionLocalProvider(LocalLiquidBackdrop provides null, LocalHazeState provides null) {
         Column(Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(32.dp), 32.dp).padding(20.dp)) {
             when (step) {
                 0 -> {
@@ -119,6 +120,7 @@ fun AutoSwitchDialog(
                     }
                 }
             }
+        }
         }
     }
 }

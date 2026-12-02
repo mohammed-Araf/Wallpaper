@@ -1,6 +1,7 @@
 package com.alancruse.wallpaper.ui.theme
 
 import android.app.Activity
+import android.os.Build
 import android.view.WindowManager
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +54,10 @@ fun WallPaperTheme(content: @Composable () -> Unit) {
             WindowCompat.setDecorFitsSystemWindows(window, false)
             window.statusBarColor = Color.Transparent.toArgb()
             window.navigationBarColor = Color.Transparent.toArgb()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+                window.isStatusBarContrastEnforced = false
+            }
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(colors.background.toArgb()))
             WindowInsetsControllerCompat(window, view).apply {
                 isAppearanceLightStatusBars = !colors.isDark

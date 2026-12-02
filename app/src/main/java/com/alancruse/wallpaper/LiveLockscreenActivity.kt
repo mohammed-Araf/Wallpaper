@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
@@ -26,6 +27,7 @@ class LiveLockscreenActivity : ComponentActivity() {
     override fun onStop() { com.alancruse.wallpaper.live.LiveTracker.release(); super.onStop() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val prefs = PairingPrefs(this)
         val startRoom = intent.getStringExtra("roomId") ?: run { finish(); return }
@@ -34,6 +36,25 @@ class LiveLockscreenActivity : ComponentActivity() {
 
         setContent {
             WallPaperTheme {
+                val roomNames = remember { mutableStateMapOf<String, String?>() }
+                DisposableEffect(rooms) {
+                    val db = FirebaseDatabase.getInstance().reference.child("canvas_sessions")
+                    val attached = rooms.map { r ->
+                        val ref = db.child(r.roomId).child("name")
+                        val l = object : ValueEventListener {
+                            override fun onDataChange(s: DataSnapshot) {
+                                roomNames[r.roomId] = s.getValue(String::class.java)?.trim()?.take(30)?.ifEmpty { null }
+                            }
+                            override fun onCancelled(error: DatabaseError) {}
+                        }
+                        ref.addValueEventListener(l)
+                        ref to l
+                    }
+                    onDispose { attached.forEach { (ref, l) -> ref.removeEventListener(l) } }
+                }
+                val liveRooms = remember(rooms, roomNames.toMap()) {
+                    rooms.map { r -> r.copy(displayName = roomNames[r.roomId] ?: r.displayName) }
+                }
                 var room by remember { mutableStateOf(rooms.firstOrNull { it.roomId == startRoom } ?: rooms.first()) }
                 var homeId by remember { mutableStateOf(prefs.getWallpaperRoomId()) }
                 var lockId by remember { mutableStateOf(prefs.lockscreenRoomId) }
@@ -57,7 +78,7 @@ class LiveLockscreenActivity : ComponentActivity() {
                     DisposableEffect(sync) { onDispose { sync.cleanup() } }
                     LiveCanvasScreen(
                         syncManager = sync,
-                        rooms = rooms,
+                        rooms = liveRooms,
                         readOnly = readOnly && r.roomId == room.roomId,
                         homeRoomId = homeId,
                         lockRoomId = lockId,

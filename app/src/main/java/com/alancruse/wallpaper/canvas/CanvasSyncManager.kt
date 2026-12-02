@@ -45,6 +45,7 @@ class CanvasSyncManager private constructor(val roomId: String) {
     private val textsRef = roomRef.child("texts")
     private val imagesRef = roomRef.child("images")
     private val bgColorRef = roomRef.child("backgroundColor")
+    private val nameRef = roomRef.child("name")
 
     val sharedStrokes = mutableStateListOf<DrawingStroke>()
     val sharedStickers = mutableStateListOf<StickerElement>()
@@ -61,6 +62,7 @@ class CanvasSyncManager private constructor(val roomId: String) {
     var smoothPaths = true
 
     val sharedBackgroundColor = mutableIntStateOf(DeepNavyStatic.toArgb())
+    val sharedRoomName = mutableStateOf<String?>(null)
     val isLoaded = mutableStateOf(false)
 
     val canUndo = mutableStateOf(false)
@@ -127,6 +129,14 @@ class CanvasSyncManager private constructor(val roomId: String) {
             override fun onCancelled(error: DatabaseError) {}
         }
         bgColorRef.addValueEventListener(bg); listeners.add(bgColorRef to bg)
+
+        val nameListener = object : ValueEventListener {
+            override fun onDataChange(s: DataSnapshot) {
+                sharedRoomName.value = s.getValue(String::class.java)?.trim()?.take(30)?.ifEmpty { null }
+            }
+            override fun onCancelled(error: DatabaseError) {}
+        }
+        nameRef.addValueEventListener(nameListener); listeners.add(nameRef to nameListener)
 
         // Mark loaded once the initial snapshot of the room arrives (cache or server)
         roomRef.addListenerForSingleValueEvent(object : ValueEventListener {
@@ -249,6 +259,17 @@ class CanvasSyncManager private constructor(val roomId: String) {
     fun deleteImage(index: Int) = deleteAt(index, imagesRef, imageKeys, sharedImages)
 
     fun setBackgroundColor(argb: Int) { sharedBackgroundColor.intValue = argb; bgColorRef.setValue(argb) }
+
+    fun setRoomName(name: String) {
+        val clean = name.trim().take(30)
+        if (clean.isEmpty()) {
+            sharedRoomName.value = null
+            nameRef.removeValue()
+        } else {
+            sharedRoomName.value = clean
+            nameRef.setValue(clean)
+        }
+    }
 
     // ── Undo / redo (local data, no queries) ──
 

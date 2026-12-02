@@ -11,6 +11,7 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
@@ -40,6 +41,11 @@ import com.alancruse.wallpaper.ui.theme.WallPaperTheme
 import com.alancruse.wallpaper.update.UpdateManager
 import com.alancruse.wallpaper.wallpaper.LiveWallpaperService
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.database.DataSnapshot
+import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.DatabaseReference
+import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ValueEventListener
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.launch
 
@@ -73,6 +79,9 @@ class MainActivity : ComponentActivity() {
 
     private var showIntro by mutableStateOf(false)
 
+    private val roomNames = mutableStateMapOf<String, String?>()
+    private val nameListeners = HashMap<String, Pair<DatabaseReference, ValueEventListener>>()
+
     private var authBusy by mutableStateOf(false)
     private var authError by mutableStateOf<String?>(null)
 
@@ -85,6 +94,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         googleAuthManager = GoogleAuthManager(this)
         pairingPrefs = PairingPrefs(this)
@@ -168,12 +178,13 @@ class MainActivity : ComponentActivity() {
 
                             AppState.NEEDS_PAIRING -> PairingScreen(
                                 currentUid = currentUser!!.uid,
-                                onPairedSuccess = { pUid ->
+                                    onPairedSuccess = { pUid ->
                                     partnerUid = pUid
                                     pairingPrefs.savePairing(currentUser!!.uid, pUid)
                                     refreshWallpaperIds()
                                     pairingFromApp = false
                                     loadGroups(currentUser!!.uid)
+                                    syncRoomNameListeners()
                                     appState = AppState.HOME
                                 },
                                 onSkipToGroups = { loadGroups(currentUser!!.uid); appState = AppState.GROUP_SCREEN },
@@ -249,6 +260,7 @@ class MainActivity : ComponentActivity() {
                                                             partnerUid = null
                                                             pairingPrefs.clearCoupleOnly()
                                                             refreshWallpaperIds()
+                                                            syncRoomNameListeners()
                                                             showSettings = false
                                                             appState = if (groups.isEmpty()) AppState.NEEDS_PAIRING else AppState.HOME
                                                         }
@@ -261,6 +273,7 @@ class MainActivity : ComponentActivity() {
                                                                 LiveTrackerService.stop(this@MainActivity)
                                                                 googleAuthManager.signOut()
                                                                 currentUser = null; partnerUid = null; groups = emptyList()
+                                                                syncRoomNameListeners()
                                                                 pairingPrefs.clear()
                                                                 showSettings = false
                                                                 appState = AppState.SIGNED_OUT
@@ -272,6 +285,7 @@ class MainActivity : ComponentActivity() {
                                                     onPermissions = { permissionsFromSettings = true; appState = AppState.PERMISSIONS },
                                                     onBack = { showSettings = false },
                                                     inPanel = true,
+                                                    onPreviewsCleared = { thumbVersion++ },
                                                 )
                                             }
                                         }
@@ -327,6 +341,7 @@ class MainActivity : ComponentActivity() {
         refreshWallpaperIds()
         pairingFromApp = false
         loadGroups(uid)
+        syncRoomNameListeners()
         appState = AppState.HOME
         Toast.makeText(this, "Connected (simulated)", Toast.LENGTH_SHORT).show()
     }
@@ -351,8 +366,41 @@ class MainActivity : ComponentActivity() {
     private fun rooms(): List<CanvasRoom> = buildList {
         val uid = currentUser?.uid
         val p = partnerUid
-        if (uid != null && p != null) add(CanvasRoom(if (uid < p) "${uid}_$p" else "${p}_$uid", "couple", if (p == DEV_PARTNER_UID) "Dev canvas" else "Partner"))
-        groups.forEach { g -> add(CanvasRoom(g.roomId, "group", g.name, g.memberCount, g.joinCode, g.groupId)) }
+        if (uid != null && p != null) {
+            val rid = if (uid < p) "${uid}_$p" else "${p}_$uid"
+            val defaultName = if (p == DEV_PARTNER_UID) "Dev canvas" else "Partner"
+            add(CanvasRoom(rid, "couple", roomNames[rid] ?: defaultName))
+        }
+        groups.forEach { g ->
+            add(CanvasRoom(g.roomId, "group", roomNames[g.roomId] ?: g.name, g.memberCount, g.joinCode, g.groupId))
+        }
+    }
+
+    private fun syncRoomNameListeners() {
+        val activeIds = buildSet {
+            val uid = currentUser?.uid
+            val p = partnerUid
+            if (uid != null && p != null) add(if (uid < p) "${uid}_$p" else "${p}_$uid")
+            groups.forEach { add(it.roomId) }
+        }
+        val stale = nameListeners.keys - activeIds
+        for (id in stale) {
+            nameListeners.remove(id)?.let { (ref, l) -> ref.removeEventListener(l) }
+            roomNames.remove(id)
+        }
+        val db = FirebaseDatabase.getInstance().reference.child("canvas_sessions")
+        for (id in activeIds) {
+            if (nameListeners.containsKey(id)) continue
+            val ref = db.child(id).child("name")
+            val l = object : ValueEventListener {
+                override fun onDataChange(s: DataSnapshot) {
+                    roomNames[id] = s.getValue(String::class.java)?.trim()?.take(30)?.ifEmpty { null }
+                }
+                override fun onCancelled(error: DatabaseError) {}
+            }
+            ref.addValueEventListener(l)
+            nameListeners[id] = ref to l
+        }
     }
 
     override fun onStart() {
@@ -379,6 +427,12 @@ class MainActivity : ComponentActivity() {
         UpdateManager.isAppInForeground = false
         com.alancruse.wallpaper.live.LiveTracker.release()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        nameListeners.values.forEach { (ref, l) -> ref.removeEventListener(l) }
+        nameListeners.clear()
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -417,6 +471,7 @@ class MainActivity : ComponentActivity() {
                 pairingPrefs.savePairing(uid, existingPartner)
             }
             loadGroups(uid)
+            syncRoomNameListeners()
             // Start lock screen service if a lockscreen room is set
             if (pairingPrefs.lockscreenRoomId != null) {
                 com.alancruse.wallpaper.wallpaper.LockscreenWallpaperService.start(this)
@@ -441,6 +496,7 @@ class MainActivity : ComponentActivity() {
     private fun loadGroups(uid: String) {
         GroupManager(uid).getMyGroups { groupList ->
             groups = groupList
+            syncRoomNameListeners()
         }
     }
 

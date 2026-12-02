@@ -3,6 +3,7 @@ package com.alancruse.wallpaper.ui
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -33,11 +34,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 import com.alancruse.wallpaper.settings.AccentOption
 import com.alancruse.wallpaper.settings.LocalAppSettings
 import com.alancruse.wallpaper.settings.ThemeMode
@@ -61,6 +60,7 @@ fun SettingsScreen(
     onPermissions: () -> Unit,
     onBack: () -> Unit,
     inPanel: Boolean = false,
+    onPreviewsCleared: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val s = LocalAppSettings.current
@@ -73,11 +73,13 @@ fun SettingsScreen(
 
     @Composable
     fun SettingsContent(showBg: Boolean) {
+        // GlassTopBar height below statusBarsPadding: 8.dp top + 46.dp GlassIconButton + 8.dp bottom.
+        val topBarHeight = 62.dp
         Box(Modifier.fillMaxSize()) {
             Box(if (!showBg) Modifier.fillMaxSize() else Modifier.fillMaxSize().haze(haze)) {
                 Column(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                        .statusBarsPadding().padding(top = 70.dp).padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 32.dp)
+                        .statusBarsPadding().padding(top = topBarHeight + 12.dp).padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 32.dp)
                 ) {
                     // Account
                     Row(
@@ -201,6 +203,7 @@ fun SettingsScreen(
                         var cleared by remember { mutableStateOf(false) }
                         SettingRow(Icons.Rounded.CleaningServices, Tints.Gray, "Clear previews", onClick = {
                             CanvasRenderer.thumbFile(context, "x").parentFile?.listFiles()?.forEach { it.delete() }
+                            onPreviewsCleared()
                             cleared = true
                         }, trailing = {
                             Crossfade(cleared, label = "cl") { done ->
@@ -219,14 +222,12 @@ fun SettingsScreen(
                 }
             }
 
+            // Above scrolling rows, below top bar controls so scrolled content never overlaps the title.
+            EdgeFades(topExtra = topBarHeight + 24.dp, bottomExtra = 32.dp, topSolidExtra = topBarHeight)
+
             @Composable
             fun SettingsChrome() {
-                Box(
-                    if (inPanel) Modifier.fillMaxWidth()
-                    else Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(0.dp), 0.dp, strong = true)
-                ) {
-                    GlassTopBar("Settings", onBack, liquid = true)
-                }
+                GlassTopBar("Settings", onBack, liquid = true)
                 GlassSheet(legal != null, { legal = null }) {
                     Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
                         Text(
@@ -244,6 +245,15 @@ fun SettingsScreen(
                     SettingsChrome()
                 }
             }
+
+            if (confirmSignOut) TimedConfirmDialog(
+                "Sign out?", "", "Sign out", ErrorRed, 3,
+                onConfirm = { confirmSignOut = false; onSignOut() }, onDismiss = { confirmSignOut = false }
+            )
+            if (confirmUnpair) TimedConfirmDialog(
+                "Unpair?", "", "Unpair", ErrorRed, 5,
+                onConfirm = { confirmUnpair = false; onUnpair() }, onDismiss = { confirmUnpair = false }
+            )
         }
     }
 
@@ -254,20 +264,12 @@ fun SettingsScreen(
             SettingsContent(showBg = true)
         }
     }
-
-    if (confirmSignOut) TimedConfirmDialog(
-        "Sign out?", "", "Sign out", ErrorRed, 3,
-        onConfirm = { confirmSignOut = false; onSignOut() }, onDismiss = { confirmSignOut = false }
-    )
-    if (confirmUnpair) TimedConfirmDialog(
-        "Unpair?", "", "Unpair", ErrorRed, 5,
-        onConfirm = { confirmUnpair = false; onUnpair() }, onDismiss = { confirmUnpair = false }
-    )
 }
 
 /**
- * Right-edge slide-over container for [SettingsScreen] over Home's liquid backdrop.
- * Slides in with spring overshoot and supports swipe-right-to-close with left rubber-band resistance.
+ * Full-width right-edge slide-over container for [SettingsScreen] over Home's liquid backdrop.
+ * Slides in with spring overshoot via [graphicsLayer] translationX (zero per-frame recompositions),
+ * always refracts the live backdrop (including while sliding), and hosts in-window overlays.
  */
 @Composable
 fun SettingsSlideOverPanel(
@@ -279,14 +281,26 @@ fun SettingsSlideOverPanel(
     val c = LocalWallpaperColors.current
     val scope = rememberCoroutineScope()
 
+    if (visible) BackHandler(onBack = onDismiss)
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val panelWidthDp = minOf(maxWidth * 0.88f, 420.dp)
+        val panelWidthDp = maxWidth
         val panelWidthPx = with(density) { panelWidthDp.toPx() }.coerceAtLeast(1f)
         val overshootPad = 48.dp
         val overshootPadPx = with(density) { overshootPad.toPx() }
 
         var mounted by remember { mutableStateOf(visible) }
         val offsetX = remember { Animatable(if (visible) 0f else panelWidthPx) }
+        val slideTransformVersion = remember { mutableIntStateOf(0) }
+        val panelBackdrop = rememberLiquidBackdropState()
+        val overlayBackdrop = rememberLiquidBackdropState()
+        val overlaySlot = remember { mutableStateOf<Pair<Any, @Composable () -> Unit>?>(null) }
+
+        LaunchedEffect(offsetX) {
+            snapshotFlow { offsetX.value }.collect {
+                slideTransformVersion.intValue++
+            }
+        }
 
         LaunchedEffect(visible, panelWidthPx) {
             if (visible) {
@@ -302,45 +316,76 @@ fun SettingsSlideOverPanel(
 
         if (!visible && !mounted) return@BoxWithConstraints
 
-        val progress = (1f - (offsetX.value / panelWidthPx)).coerceIn(0f, 1f)
-        Box(
-            Modifier.fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.10f * progress))
-                .clickable(remember { MutableInteractionSource() }, null, onClick = onDismiss)
-        )
-
-        val panelShape = RoundedCornerShape(topStart = 32.dp, bottomStart = 32.dp)
+        val panelShape = RoundedCornerShape(0.dp)
         val panelTint = c.glassFillStrong.copy(alpha = 0.55f)
-        Box(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .width(panelWidthDp + overshootPad)
-                .fillMaxHeight()
-                .offset { IntOffset((offsetX.value + overshootPadPx).roundToInt(), 0) }
-                .liquidGlass(panelShape, 32.dp, strong = true, tint = panelTint)
-                .draggable(
-                    orientation = Orientation.Horizontal,
-                    state = rememberDraggableState { delta ->
-                        scope.launch {
-                            val cur = offsetX.value
-                            val k = if (cur + delta < 0f) 0.25f else 1f
-                            offsetX.snapTo((cur + delta * k).coerceAtLeast(-overshootPadPx))
-                        }
-                    },
-                    onDragStopped = { velocity ->
-                        if (offsetX.value > panelWidthPx * 0.32f || velocity > 1400f) {
-                            onDismiss()
-                        } else {
-                            scope.launch {
-                                offsetX.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 380f))
+
+        Box(Modifier.fillMaxSize().liquidBackdrop(overlayBackdrop, enabled = overlaySlot.value != null)) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = (1f - (offsetX.value / panelWidthPx)).coerceIn(0f, 1f) }
+                    .background(Color.Black.copy(alpha = 0.10f))
+                    .clickable(remember { MutableInteractionSource() }, null, onClick = onDismiss)
+            )
+
+            CompositionLocalProvider(
+                LocalLiquidTransformVersion provides slideTransformVersion,
+                LocalGlassOverlayHost provides overlaySlot,
+            ) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxHeight()
+                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                        .width(panelWidthDp + overshootPad)
+                        .graphicsLayer { translationX = offsetX.value }
+                        .draggable(
+                            orientation = Orientation.Horizontal,
+                            state = rememberDraggableState { delta ->
+                                scope.launch {
+                                    val cur = offsetX.value
+                                    val k = if (cur + delta < 0f) 0.25f else 1f
+                                    offsetX.snapTo((cur + delta * k).coerceAtLeast(-overshootPadPx))
+                                }
+                            },
+                            onDragStopped = { velocity ->
+                                if (offsetX.value > panelWidthPx * 0.32f || velocity > 1400f) {
+                                    onDismiss()
+                                } else {
+                                    scope.launch {
+                                        offsetX.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 380f))
+                                    }
+                                }
                             }
+                        )
+                        .clickable(remember { MutableInteractionSource() }, null) {}
+                ) {
+                    // Panel surface refracts Home's backdrop and records itself for cards inside.
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .liquidBackdrop(panelBackdrop)
+                            .liquidGlass(panelShape, 0.dp, strong = true, tint = panelTint)
+                    )
+                    CompositionLocalProvider(LocalLiquidBackdrop provides panelBackdrop) {
+                        Box(Modifier.fillMaxSize().padding(end = overshootPad)) {
+                            content()
                         }
                     }
-                )
-                .clickable(remember { MutableInteractionSource() }, null) {}
-                .padding(end = overshootPad)
-        ) {
-            content()
+                }
+            }
+        }
+
+        val activeOverlay = overlaySlot.value
+        if (activeOverlay != null) {
+            CompositionLocalProvider(
+                LocalLiquidBackdrop provides overlayBackdrop,
+                LocalHazeState provides null,
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    activeOverlay.second()
+                }
+            }
         }
     }
 }

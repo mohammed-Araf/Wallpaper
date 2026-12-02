@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -157,9 +158,10 @@ fun ConfigureGlassDialogWindow() {
     val view = LocalView.current
     val density = LocalDensity.current
     val settings = LocalAppSettings.current
-    val blurPx = with(density) { 24.dp.roundToPx() }
+    val blurPx = with(density) { 20.dp.roundToPx() }
     SideEffect {
         val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+        window.setBackgroundDrawableResource(android.R.color.transparent)
         val blurEnabled = settings.glassBlur &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             view.context.getSystemService(WindowManager::class.java)?.isCrossWindowBlurEnabled == true
@@ -362,6 +364,7 @@ fun GlassTextField(
     modifier: Modifier = Modifier,
     leadingIcon: ImageVector? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
     textStyle: TextStyle = TextStyle(fontSize = 17.sp),
     trailing: @Composable (() -> Unit)? = null,
 ) {
@@ -381,6 +384,7 @@ fun GlassTextField(
                 textStyle = textStyle.copy(color = c.textPrimary),
                 cursorBrush = SolidColor(c.accent),
                 keyboardOptions = keyboardOptions,
+                keyboardActions = keyboardActions,
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -737,7 +741,76 @@ fun SectionLabel(text: String) {
     )
 }
 
-// ═════════════════════ Header ═════════════════════
+// ═════════════════════ Header & Edge Fades ═════════════════════
+
+/**
+ * Top and bottom vertical edge gradients from [color] (theme background — pure black in OLED)
+ * to transparent. Draw above scrolling content and below floating controls so scrolling items
+ * emerge from / recede into the void without covering controls.
+ */
+@Composable
+fun EdgeFades(
+    modifier: Modifier = Modifier,
+    topExtra: Dp = 24.dp,
+    bottomExtra: Dp = 32.dp,
+    topAlpha: Float = 1f,
+    bottomAlpha: Float = 1f,
+    topSolidExtra: Dp? = null,
+    color: Color = LocalWallpaperColors.current.background,
+) {
+    val density = LocalDensity.current
+    val sysBars = WindowInsets.systemBars.asPaddingValues()
+    val topBarInset = sysBars.calculateTopPadding()
+    val bottomBarInset = sysBars.calculateBottomPadding()
+    val topHeight = topBarInset + topExtra
+    val bottomHeight = bottomBarInset + bottomExtra
+
+    Box(modifier.fillMaxSize()) {
+        if (topAlpha > 0f && topHeight > 0.dp) {
+            val topH = with(density) { topHeight.toPx() }.coerceAtLeast(1f)
+            val barH = with(density) { topBarInset.toPx() }
+            val solidStop = when {
+                topSolidExtra != null -> {
+                    val solidH = with(density) { (topBarInset + topSolidExtra).toPx() }
+                    (solidH / topH).coerceIn(0f, 1f)
+                }
+                topExtra > 28.dp -> ((topH - with(density) { 28.dp.toPx() }) / topH).coerceIn(0f, 0.85f)
+                else -> (barH * 0.4f / topH).coerceIn(0f, 0.5f)
+            }
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(topHeight)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to color.copy(alpha = topAlpha),
+                            solidStop to color.copy(alpha = topAlpha),
+                            1f to Color.Transparent,
+                        )
+                    )
+            )
+        }
+        if (bottomAlpha > 0f && bottomHeight > 0.dp) {
+            val botH = with(density) { bottomHeight.toPx() }.coerceAtLeast(1f)
+            val navH = with(density) { bottomBarInset.toPx() }
+            val solidStop = (1f - (navH * 0.4f / botH)).coerceIn(0.5f, 1f)
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(bottomHeight)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            solidStop to color.copy(alpha = bottomAlpha),
+                            1f to color.copy(alpha = bottomAlpha),
+                        )
+                    )
+            )
+        }
+    }
+}
 
 @Composable
 fun GlassTopBar(
@@ -775,6 +848,7 @@ fun GlassSheet(
     val c = LocalWallpaperColors.current
     if (visible) BackHandler(onBack = onDismiss)
     val fade by animateFloatAsState(if (faded) 0f else 1f, tween(180), label = "sheetFade")
+    val sheetTransformVersion = remember { mutableIntStateOf(0) }
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = fade }) {
         AnimatedVisibility(visible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.10f)).clickable(remember { MutableInteractionSource() }, null, onClick = onDismiss))
@@ -784,16 +858,18 @@ fun GlassSheet(
             enter = slideInVertically(spring(0.72f, 380f)) { it } + fadeIn() + scaleIn(spring(0.7f, 380f), 0.94f),
             exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(220)),
         ) {
-            Column(
-                Modifier.fillMaxWidth().padding(8.dp).navigationBarsPadding()
-                    .dragToDismiss(onDismiss)
-                    .liquidGlass(RoundedCornerShape(32.dp), 32.dp, strong = true)
-                    .clickable(remember { MutableInteractionSource() }, null) {}
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(Modifier.padding(bottom = 10.dp).size(36.dp, 5.dp).clip(CircleShape).background(c.textMuted.copy(alpha = 0.5f)))
-                content()
+            CompositionLocalProvider(LocalLiquidTransformVersion provides sheetTransformVersion) {
+                Column(
+                    Modifier.fillMaxWidth().navigationBarsPadding().padding(8.dp)
+                        .dragToDismiss(onDismiss) { sheetTransformVersion.intValue++ }
+                        .liquidGlass(RoundedCornerShape(32.dp), 32.dp, strong = true)
+                        .clickable(remember { MutableInteractionSource() }, null) {}
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(Modifier.padding(bottom = 10.dp).size(36.dp, 5.dp).clip(CircleShape).background(c.textMuted.copy(alpha = 0.5f)))
+                    content()
+                }
             }
         }
     }

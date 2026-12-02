@@ -14,13 +14,21 @@ import android.graphics.Typeface
 import android.util.Base64
 import android.util.Log
 import android.util.LruCache
+import androidx.compose.ui.graphics.toArgb
 import com.alancruse.wallpaper.canvas.DrawingStroke
 import com.alancruse.wallpaper.canvas.ImageElement
 import com.alancruse.wallpaper.canvas.Point
 import com.alancruse.wallpaper.canvas.StickerElement
 import com.alancruse.wallpaper.canvas.TextElement
+import com.alancruse.wallpaper.ui.theme.DeepNavyStatic
+import com.google.firebase.database.DataSnapshot
+import com.google.firebase.database.FirebaseDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.coroutines.resume
 
 /**
  * Shared rendering for the editor, the live wallpaper, the lock screen bitmap and thumbnails.
@@ -253,13 +261,91 @@ object CanvasRenderer {
     ) {
         Thread {
             try {
-                val scale = 0.3f
-                val bmp = Bitmap.createBitmap((screenW * scale).toInt().coerceAtLeast(1), (screenH * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-                val c = Canvas(bmp); c.scale(scale, scale)
-                drawOnCanvas(c, bgColor, strokes, stickers, texts, images, roomId = roomId)
-                FileOutputStream(thumbFile(context, roomId)).use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-                bmp.recycle()
+                val file = thumbFile(context, roomId)
+                val defaultBg = android.graphics.Color.BLACK
+                val isEmpty = strokes.isEmpty() && stickers.isEmpty() && texts.isEmpty() && images.isEmpty() &&
+                    (bgColor == defaultBg || bgColor == DeepNavyStatic.toArgb())
+                if (isEmpty) {
+                    if (file.exists()) file.delete()
+                    return@Thread
+                }
+                renderAndSaveThumbnailSync(context, roomId, bgColor, screenW, screenH, strokes, stickers, texts, images, file).recycle()
             } catch (e: Exception) { Log.e("CanvasRenderer", "Thumbnail failed", e) }
         }.start()
+    }
+
+    private fun renderAndSaveThumbnailSync(
+        context: Context,
+        roomId: String,
+        bgColor: Int,
+        screenW: Int,
+        screenH: Int,
+        strokes: List<DrawingStroke>,
+        stickers: List<StickerElement>,
+        texts: List<TextElement>,
+        images: List<ImageElement>,
+        outFile: File = thumbFile(context, roomId),
+    ): Bitmap {
+        val scale = 0.3f
+        val bmp = Bitmap.createBitmap(
+            (screenW * scale).toInt().coerceAtLeast(1),
+            (screenH * scale).toInt().coerceAtLeast(1),
+            Bitmap.Config.ARGB_8888,
+        )
+        val c = Canvas(bmp)
+        c.scale(scale, scale)
+        drawOnCanvas(
+            c, bgColor, strokes, stickers, texts, images,
+            decode = true, timeMs = System.currentTimeMillis(), roomId = roomId,
+        )
+        FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        return bmp
+    }
+
+    /**
+     * Loads the cached thumbnail from disk, or on a fresh install / cleared cache fetches the
+     * canvas session from Firebase and renders + caches a thumbnail off the main thread.
+     * Returns null when the canvas has no content (empty room).
+     */
+    suspend fun loadOrRenderThumbnail(context: Context, roomId: String): Bitmap? {
+        val file = thumbFile(context, roomId)
+        val existing = withContext(Dispatchers.IO) {
+            if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
+        }
+        if (existing != null) return existing
+
+        val snap = suspendCancellableCoroutine<DataSnapshot?> { cont ->
+            FirebaseDatabase.getInstance().reference
+                .child("canvas_sessions")
+                .child(roomId)
+                .get()
+                .addOnSuccessListener { if (cont.isActive) cont.resume(it) }
+                .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+        } ?: return null
+
+        if (!snap.exists()) return null
+
+        return withContext(Dispatchers.Default) {
+            try {
+                val strokes = snap.child("strokes").children.mapNotNull { it.getValue(DrawingStroke::class.java) }
+                val stickers = snap.child("stickers").children.mapNotNull { it.getValue(StickerElement::class.java) }
+                val texts = snap.child("texts").children.mapNotNull { it.getValue(TextElement::class.java) }
+                val images = snap.child("images").children.mapNotNull { it.getValue(ImageElement::class.java) }
+                val bgSnap = snap.child("backgroundColor")
+                val bgValue = if (bgSnap.exists()) bgSnap.getValue(Int::class.java) else null
+                val hasCustomBg = bgValue != null && bgValue != android.graphics.Color.BLACK
+                if (strokes.isEmpty() && stickers.isEmpty() && texts.isEmpty() && images.isEmpty() && !hasCustomBg) {
+                    return@withContext null
+                }
+                val bgColor = bgValue ?: android.graphics.Color.BLACK
+                val dm = context.resources.displayMetrics
+                val screenW = dm.widthPixels.coerceAtLeast(360)
+                val screenH = dm.heightPixels.coerceAtLeast(640)
+                renderAndSaveThumbnailSync(context, roomId, bgColor, screenW, screenH, strokes, stickers, texts, images, file)
+            } catch (e: Exception) {
+                Log.e("CanvasRenderer", "Fresh thumbnail render failed", e)
+                null
+            }
+        }
     }
 }
