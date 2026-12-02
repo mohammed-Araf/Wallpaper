@@ -39,9 +39,33 @@ import kotlin.math.max
  */
 object LiveTracker {
     private const val TAG = "LiveTracker"
+    private const val TOUCH_HUG_TAG = "TouchHug"
+    internal const val NUDGE_STALE_MS = 15 * 60_000L
     private val handler = Handler(Looper.getMainLooper())
     private var refs = 0
     private lateinit var app: Context
+
+    internal enum class NudgeDecision {
+        IGNORED_OWN,
+        IGNORED_SEEN,
+        IGNORED_STALE,
+        PLAYED,
+    }
+
+    internal fun decideNudge(
+        at: Long,
+        now: Long,
+        seen: Long,
+        from: String,
+        me: String?,
+        simulated: Boolean = false,
+    ): NudgeDecision {
+        if (from == me) return NudgeDecision.IGNORED_OWN
+        if (simulated) return NudgeDecision.PLAYED
+        if (at <= seen) return NudgeDecision.IGNORED_SEEN
+        if (now - at > NUDGE_STALE_MS) return NudgeDecision.IGNORED_STALE
+        return NudgeDecision.PLAYED
+    }
     private val db get() = FirebaseDatabase.getInstance().reference
     private val uid get() = FirebaseAuth.getInstance().currentUser?.uid
     private val name get() = FirebaseAuth.getInstance().currentUser?.displayName?.split(' ')?.firstOrNull() ?: ""
@@ -59,6 +83,13 @@ object LiveTracker {
     private val needSteps get() = roomNeeds.values.any { it.steps }
     private val needLocation get() = roomNeeds.values.any { it.dist || it.location }
     private val needStatus get() = roomNeeds.values.any { it.status }
+
+    @Synchronized
+    internal fun init(ctx: Context) {
+        if (!::app.isInitialized) {
+            app = ctx.applicationContext
+        }
+    }
 
     @Synchronized
     fun acquire(ctx: Context) {
@@ -175,7 +206,14 @@ object LiveTracker {
     private val lastNudgeSent = HashMap<String, Long>()
 
     /** Send a touch or hug to [toUid] in [roomId]. Returns false if it was too soon after the last one. */
-    fun nudge(roomId: String, toUid: String, type: String = TouchHaptics.TYPE_TOUCH, ms: Int = 0): Boolean {
+    fun nudge(
+        roomId: String,
+        toUid: String,
+        type: String = TouchHaptics.TYPE_TOUCH,
+        ms: Int = 0,
+        force: Boolean = false,
+        onResult: ((ok: Boolean, error: String?) -> Unit)? = null,
+    ): Boolean {
         val me = uid ?: return false
         val normalizedType = if (type == TouchHaptics.TYPE_HUG) TouchHaptics.TYPE_HUG else TouchHaptics.TYPE_TOUCH
         val normalizedMs = if (normalizedType == TouchHaptics.TYPE_HUG) {
@@ -190,7 +228,7 @@ object LiveTracker {
         }
         val key = "$toUid:$normalizedType"
         val now = System.currentTimeMillis()
-        if (now - (lastNudgeSent[key] ?: 0L) < cooldown) return false
+        if (!force && now - (lastNudgeSent[key] ?: 0L) < cooldown) return false
         lastNudgeSent[key] = now
         db.child("canvas_sessions").child(roomId).child("nudges").child(toUid)
             .setValue(
@@ -200,7 +238,22 @@ object LiveTracker {
                     "at" to ServerValue.TIMESTAMP,
                     "type" to normalizedType,
                     "ms" to normalizedMs,
-                )
+                ),
+                DatabaseReference.CompletionListener { error, _ ->
+                    val ok = error == null
+                    val errMsg = error?.message
+                    Log.i(
+                        TOUCH_HUG_TAG,
+                        "write type=$normalizedType ms=$normalizedMs room=${roomId.take(6)} to=${toUid.take(6)} ok=$ok err=$errMsg",
+                    )
+                    if (onResult != null) {
+                        if (Looper.myLooper() == Looper.getMainLooper()) {
+                            onResult(ok, errMsg)
+                        } else {
+                            handler.post { onResult(ok, errMsg) }
+                        }
+                    }
+                },
             )
         return true
     }
@@ -212,15 +265,53 @@ object LiveTracker {
         val rawType = s.child("type").getValue(String::class.java)
         val rawMs = s.child("ms").getValue(Long::class.java)
         val parsed = TouchHaptics.parsePayload(rawType, rawMs)
-        if (from == uid) return
-        val seen = prefs.getLong("nudge_seen", 0L)
-        if (at <= seen) return
-        prefs.edit().putLong("nudge_seen", at).apply()
-        // Old ones (phone was off for a while) still mark as seen, but don't ping.
-        if (System.currentTimeMillis() - at > 15 * 60_000L) return
-        LiveBoard.putNudge(from, System.currentTimeMillis(), parsed.type, parsed.ms)
-        TouchHaptics.playIncoming(app, parsed.type, parsed.ms)
-        notifyNudge(roomId, from, who, parsed.type, parsed.ms)
+        handleIncoming(roomId, from, who, at, parsed.type, parsed.ms)
+    }
+
+    internal fun handleIncoming(
+        roomId: String,
+        from: String,
+        who: String,
+        at: Long,
+        type: String,
+        ms: Int,
+        simulated: Boolean = false,
+    ) {
+        if (!::app.isInitialized) {
+            Log.w(TOUCH_HUG_TAG, "handleIncoming called before LiveTracker.init")
+            return
+        }
+        val parsed = TouchHaptics.parsePayload(type, ms)
+        val now = System.currentTimeMillis()
+        val ageMs = now - at
+        Log.i(
+            TOUCH_HUG_TAG,
+            "received type=${parsed.type} ms=${parsed.ms} ageMs=$ageMs from=${from.take(6)} room=${roomId.take(6)} sim=$simulated",
+        )
+        val seen = if (simulated) 0L else prefs.getLong("nudge_seen", 0L)
+        val decision = decideNudge(at = at, now = now, seen = seen, from = from, me = uid, simulated = simulated)
+        when (decision) {
+            NudgeDecision.IGNORED_OWN -> {
+                Log.i(TOUCH_HUG_TAG, "ignored-own type=${parsed.type} ms=${parsed.ms} ageMs=$ageMs")
+                return
+            }
+            NudgeDecision.IGNORED_SEEN -> {
+                Log.i(TOUCH_HUG_TAG, "ignored-seen type=${parsed.type} ms=${parsed.ms} ageMs=$ageMs")
+                return
+            }
+            NudgeDecision.IGNORED_STALE -> {
+                if (!simulated) prefs.edit().putLong("nudge_seen", at).apply()
+                Log.i(TOUCH_HUG_TAG, "ignored-stale type=${parsed.type} ms=${parsed.ms} ageMs=$ageMs")
+                return
+            }
+            NudgeDecision.PLAYED -> {
+                if (!simulated) prefs.edit().putLong("nudge_seen", at).apply()
+                Log.i(TOUCH_HUG_TAG, "played type=${parsed.type} ms=${parsed.ms} ageMs=$ageMs")
+                LiveBoard.putNudge(from, now, parsed.type, parsed.ms)
+                TouchHaptics.playIncoming(app, parsed.type, parsed.ms)
+                notifyNudge(roomId, from, who, parsed.type, parsed.ms)
+            }
+        }
     }
 
     private fun notifyNudge(roomId: String, from: String, who: String, type: String, ms: Int) {

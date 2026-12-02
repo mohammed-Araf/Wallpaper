@@ -103,6 +103,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -119,6 +120,11 @@ private data class HugOverlayState(
     val fingerPos: Offset,
     val progress: Float,
     val elapsedMs: Long,
+)
+
+private data class SentPillState(
+    val id: Long,
+    val message: String,
 )
 
 private data class HeartParticle(
@@ -249,6 +255,25 @@ fun LiveCanvasScreen(
     // Touch / hug feedback & one-time discoverability hint
     val currentSettings by rememberUpdatedState(settings)
     var hugOverlay by remember { mutableStateOf<HugOverlayState?>(null) }
+    var sentPill by remember { mutableStateOf<SentPillState?>(null) }
+    var showSentPill by remember { mutableStateOf(false) }
+    var sentPillSeq by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(sentPill?.id) {
+        val active = sentPill ?: return@LaunchedEffect
+        showSentPill = true
+        kotlinx.coroutines.delay(2_500L)
+        if (sentPill?.id == active.id) showSentPill = false
+    }
+    fun showSentConfirmation(target: StickerElement, type: String, ms: Int) {
+        val partnerName = target.label.trim().ifBlank { "them" }
+        val msg = if (type == TouchHaptics.TYPE_HUG) {
+            val secs = (ms / 1000f).roundToInt().coerceAtLeast(1)
+            "🤗 Hug sent to $partnerName · ${secs}s"
+        } else {
+            "💗 Touch sent to $partnerName"
+        }
+        sentPill = SentPillState(++sentPillSeq, msg)
+    }
     val heartBursts = remember { mutableStateListOf<HeartBurst>() }
     var burstClockMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(heartBursts.size) {
@@ -641,7 +666,16 @@ fun LiveCanvasScreen(
                         val hugCancelPx = with(density) { 48.dp.toPx() }
 
                         fun sendTouch(target: StickerElement) {
-                            if (LiveTracker.nudge(sync.roomId, target.owner, TouchHaptics.TYPE_TOUCH, 0)) {
+                            val started = LiveTracker.nudge(sync.roomId, target.owner, TouchHaptics.TYPE_TOUCH, 0) { ok, err ->
+                                if (ok) {
+                                    LiveBoard.putSent(target.owner, System.currentTimeMillis(), TouchHaptics.TYPE_TOUCH, 0)
+                                    showSentConfirmation(target, TouchHaptics.TYPE_TOUCH, 0)
+                                } else {
+                                    android.util.Log.w("TouchHug", "sendTouch failed err=$err")
+                                    Toast.makeText(context, "Couldn't send the touch — check your connection", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            if (started) {
                                 if (currentSettings.haptics) TouchHaptics.playTouch(context, respectRinger = false)
                                 spawnHeartBurst(avatarScreenCenter(target))
                             } else {
@@ -650,7 +684,17 @@ fun LiveCanvasScreen(
                         }
 
                         fun sendHug(target: StickerElement, hugMs: Int, burstAt: Offset) {
-                            if (LiveTracker.nudge(sync.roomId, target.owner, TouchHaptics.TYPE_HUG, hugMs)) {
+                            val clampedMs = hugMs.coerceIn(TouchHaptics.MIN_HUG_MS, TouchHaptics.MAX_HUG_MS)
+                            val started = LiveTracker.nudge(sync.roomId, target.owner, TouchHaptics.TYPE_HUG, clampedMs) { ok, err ->
+                                if (ok) {
+                                    LiveBoard.putSent(target.owner, System.currentTimeMillis(), TouchHaptics.TYPE_HUG, clampedMs)
+                                    showSentConfirmation(target, TouchHaptics.TYPE_HUG, clampedMs)
+                                } else {
+                                    android.util.Log.w("TouchHug", "sendHug failed err=$err")
+                                    Toast.makeText(context, "Couldn't send the hug — check your connection", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            if (started) {
                                 haptic(Haptic.Confirm)
                                 spawnHeartBurst(burstAt)
                             } else {
@@ -1200,7 +1244,8 @@ fun LiveCanvasScreen(
                 AnimatedVisibility(!sync.isLoaded.value, enter = fadeIn(), exit = fadeOut()) {
                     CircularProgressIndicator(Modifier.size(22.dp), color = c.accent, strokeWidth = 2.dp)
                 }
-                AnimatedVisibility(chrome && (viewScale != 1f || viewOffset != Offset.Zero), enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
+                val zoomVisible = chrome && (viewScale != 1f || viewOffset != Offset.Zero)
+                AnimatedVisibility(zoomVisible, enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
                     WithLiquidTransformVersion {
                         Row(
                             Modifier
@@ -1221,6 +1266,37 @@ fun LiveCanvasScreen(
                             Icon(Icons.Rounded.ZoomOutMap, null, tint = chromeFg, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("${(viewScale * 100).toInt()}%", color = chromeFg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                AnimatedVisibility(
+                    showSentPill && sentPill != null,
+                    enter = fadeIn() + scaleIn(initialScale = 0.88f),
+                    exit = fadeOut(),
+                ) {
+                    WithLiquidTransformVersion {
+                        Row(
+                            Modifier
+                                .padding(top = if (zoomVisible) 6.dp else 0.dp, start = 16.dp, end = 16.dp)
+                                .liquidGlass(
+                                    shape = CircleShape,
+                                    cornerRadius = 100.dp,
+                                    strong = true,
+                                    bevel = 15.dp,
+                                    refraction = 22.dp,
+                                    aberration = 2.dp,
+                                )
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                sentPill?.message.orEmpty(),
+                                color = chromeFg,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -2043,6 +2119,9 @@ private fun AvatarBuilder(initial: AvatarLook, isNew: Boolean, onSave: (AvatarLo
                     battery = if (scene == Status.CHARGE) 41 else 78, charging = scene == Status.CHARGE)
             }
             override fun presence(roomId: String) = emptyMap<String, Presence>()
+            override fun sentAt(uid: String) = 0L
+            override fun sentType(uid: String) = TouchHaptics.TYPE_TOUCH
+            override fun sentMs(uid: String) = 0
         }
     }
     val name = remember { FirebaseAuth.getInstance().currentUser?.displayName?.trim()?.split(' ')?.firstOrNull()?.take(12) ?: "" }

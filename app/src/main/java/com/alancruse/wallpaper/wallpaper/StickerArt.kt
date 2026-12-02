@@ -13,6 +13,28 @@ import com.alancruse.wallpaper.live.haversineKm
 import kotlin.math.*
 
 /**
+ * Whether the sender-side "got your touch / hug" avatar reaction should play at [now].
+ * Hug stays active for `max(4000, sentMs + 1500)` ms; touch stays active for `3500` ms.
+ * A received nudge at least as recent as [sentAt] takes precedence.
+ */
+fun sentReactionActive(
+    now: Long,
+    sentAt: Long,
+    sentType: String,
+    sentMs: Int,
+    nudgedAt: Long,
+): Boolean {
+    if (sentAt <= 0L || now < sentAt) return false
+    if (nudgedAt >= sentAt) return false
+    val window = if (sentType == TouchHaptics.TYPE_HUG) {
+        max(4_000L, sentMs.toLong() + 1_500L)
+    } else {
+        3_500L
+    }
+    return now - sentAt < window
+}
+
+/**
  * Cartoon "2.5D" stickers: thick ink outlines, an extruded darker underside, a glossy
  * top highlight and a soft ground shadow — flat drawing that reads as 3D.
  * Every sticker is designed in a 100-unit box centred on (0, 0).
@@ -1360,6 +1382,8 @@ object StickerArt {
         TOUCH -> "thinking of you"
         HUG -> "sent a hug"
         NUDGE -> "nudged you!"
+        TOUCH_BACK -> "got your touch"
+        HUG_BACK -> "got your hug"
         else -> "waiting for first update"
     }
 
@@ -1368,14 +1392,22 @@ object StickerArt {
         val lk = AvatarLook.decode(st.look)
         val dark = lk.dark == 1
         val now = System.currentTimeMillis()
-        val nudged = src != null && st.owner.isNotEmpty() && now - src.nudgedAt(st.owner) < 60_000L
-        val status = if (nudged) {
-            when (src!!.nudgeType(st.owner)) {
+        val owner = st.owner
+        val nudgedAt = if (src != null && owner.isNotEmpty()) src.nudgedAt(owner) else 0L
+        val sentAt = if (src != null && owner.isNotEmpty()) src.sentAt(owner) else 0L
+        val sentType = if (sentAt > 0L) src!!.sentType(owner) else TOUCH
+        val sentMs = if (sentAt > 0L) src!!.sentMs(owner) else 0
+        val sentActive = src != null && owner.isNotEmpty() && sentReactionActive(now, sentAt, sentType, sentMs, nudgedAt)
+        val nudged = !sentActive && src != null && owner.isNotEmpty() && now - nudgedAt < 60_000L
+        val status = when {
+            sentActive -> if (sentType == HUG) HUG_BACK else TOUCH_BACK
+            nudged -> when (src!!.nudgeType(owner)) {
                 TOUCH -> TOUCH
                 HUG -> HUG
                 else -> NUDGE
             }
-        } else Status.effective(stats, now)
+            else -> Status.effective(stats, now)
+        }
         val w = 190f; val h = 150f
         shape.reset(); shape.addRoundRect(-w / 2, -h / 2, w / 2, h / 2, 34f, 34f, Path.Direction.CW)
         toon(c, shape, if (dark) 0xFF2E2A63.toInt() else 0xFFBFE6FF.toInt(), depth = 8f, stroke = 5f, gloss = false)
@@ -1393,12 +1425,14 @@ object StickerArt {
             TOUCH -> sceneTouch(c, s, lk, dark)
             HUG -> sceneHug(c, s, lk, dark)
             NUDGE -> sceneNudge(c, s, lk, dark)
+            TOUCH_BACK -> sceneTouchBack(c, s, lk, dark)
+            HUG_BACK -> sceneHugBack(c, s, lk, dark)
             else -> sceneHello(c, s, lk, dark)
         }
         // caption on the floor
         val sinceAt = Status.since(stats, now)
         val cap = caption(status)
-        val text = if (status.isEmpty() || status == TOUCH || status == HUG || status == NUDGE || sinceAt <= 0L) cap else "$cap · ${ago(now - sinceAt)}"
+        val text = if (status.isEmpty() || status == TOUCH || status == HUG || status == NUDGE || status == TOUCH_BACK || status == HUG_BACK || sinceAt <= 0L) cap else "$cap · ${ago(now - sinceAt)}"
         chunky(c, text, 0f, 66f, 14f, maxW = 170f)
         c.restore()
         line.strokeWidth = 5f; line.color = INK; line.pathEffect = null
@@ -1937,6 +1971,8 @@ object StickerArt {
     private const val TOUCH = TouchHaptics.TYPE_TOUCH
     private const val HUG = TouchHaptics.TYPE_HUG
     private const val NUDGE = "nudge"   // shown on my screen for a minute after they nudge me
+    private const val TOUCH_BACK = "touch_back"
+    private const val HUG_BACK = "hug_back"
 
     /** They just sent a touch: holding a heart / blowing a kiss, floating hearts, "💗" bubble. */
     private fun sceneTouch(c: Canvas, s: Float, lk: AvatarLook, dark: Boolean) {
@@ -2018,6 +2054,73 @@ object StickerArt {
             line.color = INK; line.alpha = a; line.strokeWidth = 1.2f; c.drawPath(aux, line)
         }
         sparkle(c, 42f, -24f, 3.5f + sin(s * 4f) * 1f, 0xFFFFF3B0.toInt())
+        fill.alpha = 255; line.alpha = 255; line.color = INK
+    }
+
+    /** They received my touch: avatar smiles and a heart pops above their head with a little bounce. */
+    private fun sceneTouchBack(c: Canvas, s: Float, lk: AvatarLook, dark: Boolean) {
+        room(c, s, dark)
+        plant(c, -74f, s)
+        val bounce = abs(sin(s * 3.8f)) * 3.5f
+        c.save()
+        c.scale(0.92f, 0.92f, 0f, 44f)
+        stander(c, s, lk, -2f, legA = 4f, armA = 14f + sin(s * 3.8f) * 8f, eyes = Eyes.HAPPY, tilt = sin(s * 2.5f) * 4f, lift = bounce)
+        c.restore()
+        val popPhase = (s * 1.1f) % 1f
+        val popScale = 1f + 0.16f * bump(popPhase, 0.25f, 0.22f)
+        val heartY = -51f - abs(sin(s * 4.2f)) * 4f
+        c.save()
+        c.translate(0f, heartY)
+        c.scale(popScale, popScale)
+        heartPath(shape, 9f, 0f, 0f)
+        toon(c, shape, 0xFFFF4D6D.toInt(), depth = 2.5f, stroke = 3f, gloss = true, shadow = false)
+        c.restore()
+        sparkle(c, -16f, heartY - 4f, 2.5f + sin(s * 5f) * 0.8f, 0xFFFFF3B0.toInt())
+        sparkle(c, 16f, heartY - 2f, 2.5f + cos(s * 5f) * 0.8f, 0xFFFFF3B0.toInt())
+    }
+
+    /** They received my hug: arms wrapped around a big heart / themselves, blissful eyes, blush, rising hearts. */
+    private fun sceneHugBack(c: Canvas, s: Float, lk: AvatarLook, dark: Boolean) {
+        room(c, s, dark)
+        val outfit = AvatarLook.OUTFITS[lk.outfit]; val skin = AvatarLook.SKINS[lk.skin]
+        val sway = sin(s * 2.4f) * 3.5f
+        val squeeze = 1f + 0.06f * sin(s * 4.8f)
+        val hx = 0f; val hy = 14f; val sx = 0f; val sy = -8f
+
+        limb(c, hx - 5f, hy, hx - 6f, 43f, 8f, shade(PANTS, 0.75f)); shoe(c, hx - 5f, 44f)
+        limb(c, hx + 4f, hy, hx + 5f, 43f, 8.5f, PANTS); shoe(c, hx + 6f, 44f)
+
+        c.save()
+        c.rotate(sway * 0.65f, 0f, 44f)
+        limb(c, hx, hy - 2f, sx, sy, 19f, outfit)
+        head(c, sx + 1f, sy - 18f, lk, s, Eyes.HAPPY, lookX = 0f, tilt = sway * 0.8f)
+        c.save()
+        c.translate(sx + 1f, sy - 18f); c.rotate(sway * 0.8f)
+        fill.color = 0x44FF5C8A
+        c.drawOval(-12f, 4.5f, -5.5f, 9f, fill); c.drawOval(5.5f, 4.5f, 12f, 9f, fill)
+        c.restore()
+
+        c.save(); c.translate(sx + 1f, sy + 10f); c.scale(squeeze, 1f / squeeze)
+        heartPath(shape, 17f, 0f, 0f)
+        toon(c, shape, 0xFFFF4D6D.toInt(), depth = 3.5f, stroke = 3.5f, gloss = true, shadow = false)
+        c.restore()
+
+        limb3(c, sx - 7f, sy + 2f, sx - 14f, sy + 11f, sx + 6f, sy + 10f, 5.5f, shade(outfit, 0.85f))
+        dot(c, sx + 6f, sy + 10f, 3.1f, skin)
+        limb3(c, sx + 8f, sy + 2f, sx + 14f, sy + 11f, sx - 5f, sy + 12f, 6f, outfit)
+        dot(c, sx - 5f, sy + 12f, 3.2f, skin)
+        c.restore()
+
+        val heartCols = intArrayOf(0xFFFF4D6D.toInt(), 0xFFFF758F.toInt(), 0xFFFF8FA3.toInt())
+        for (i in 0..4) {
+            val ph = (s * 0.45f + i / 5f) % 1f
+            val px = -46f + i * 23f + sin(ph * 5f + i) * 4f
+            val py = 10f - ph * 62f
+            val a = (sin(ph * PI.toFloat()) * 255).toInt()
+            heartPath(aux, 3.6f + (i % 2) * 1.2f, px, py)
+            fill.color = heartCols[i % heartCols.size]; fill.alpha = a; c.drawPath(aux, fill)
+            line.color = INK; line.alpha = a; line.strokeWidth = 1.2f; c.drawPath(aux, line)
+        }
         fill.alpha = 255; line.alpha = 255; line.color = INK
     }
 

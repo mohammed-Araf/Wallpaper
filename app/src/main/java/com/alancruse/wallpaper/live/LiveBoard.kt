@@ -34,6 +34,15 @@ object LiveBoard : LiveSource {
         changed()
     }
 
+    private val sent = ConcurrentHashMap<String, NudgeEntry>()
+    override fun sentAt(uid: String) = sent[uid]?.at ?: 0L
+    override fun sentType(uid: String) = sent[uid]?.type ?: TouchHaptics.TYPE_TOUCH
+    override fun sentMs(uid: String) = sent[uid]?.ms ?: 0
+    fun putSent(toUid: String, at: Long, type: String = TouchHaptics.TYPE_TOUCH, ms: Int = 0) {
+        sent[toUid] = NudgeEntry(at, type, ms)
+        changed()
+    }
+
     fun observe(f: () -> Unit) { observers.add(f) }
     fun unobserve(f: () -> Unit) { observers.remove(f) }
 

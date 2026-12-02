@@ -140,6 +140,10 @@ interface LiveSource {
     fun nudgedAt(uid: String): Long = 0L
     fun nudgeType(uid: String): String = TouchHaptics.TYPE_TOUCH
     fun nudgeMs(uid: String): Int = 0
+    /** When I last sent a touch/hug to [uid] (epoch ms), so their avatar can react on my screen. */
+    fun sentAt(uid: String): Long = 0L
+    fun sentType(uid: String): String = TouchHaptics.TYPE_TOUCH
+    fun sentMs(uid: String): Int = 0
 }
 
 fun haversineKm(a: Presence, b: Presence): Double {
