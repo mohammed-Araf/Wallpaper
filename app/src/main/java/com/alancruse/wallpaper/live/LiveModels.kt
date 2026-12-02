@@ -18,9 +18,13 @@ data class LiveStats(
     val charging: Boolean = false,
     /** My UTC offset in minutes, so others can tell when it's night for me. */
     val tz: Int = 0,
+    /** Last time RIDE/CYCLE/WALK was active (epoch ms). */
+    val lastMoveAt: Long = 0L,
+    /** Which movement status was last active (ride, cycle, walk). */
+    val lastMove: String = "",
 )
 
-/** Raw states published by the owner's phone; the renderer derives sleep from long rests. */
+/** Raw states published by the owner's phone; the renderer derives predicted states from rests and staleness. */
 object Status {
     const val PHONE = "phone"
     const val RIDE = "ride"
@@ -30,27 +34,68 @@ object Status {
     const val CHARGE = "charge"
     const val AWAY = "away"
     const val SLEEP = "sleep"   // derived only
+    const val IDLE = "idle"     // derived only: phone down, short rest
+    const val BUSY = "busy"     // derived only: long daytime rest (unplugged)
+    const val OUT = "out"       // derived only: rest soon after movement, or stale movement
     /** Ghost mode: the owner paused sharing for a while. */
     const val GHOST = "ghost"
     const val NONE = ""
 
     val REST = setOf(AWAY, CHARGE)
-    private fun night(st: LiveStats, now: Long): Boolean {
-        val h = (((now + st.tz * 60_000L) / 3_600_000L) % 24).toInt()
-        return h >= 22 || h < 9
+    val MOVE = setOf(RIDE, CYCLE, WALK)
+
+    private fun localHour(st: LiveStats, now: Long): Int =
+        Math.floorMod(Math.floorDiv(now + st.tz * 60_000L, 3_600_000L), 24L).toInt()
+
+    private fun night(st: LiveStats, now: Long): Boolean = localHour(st, now).let { it >= 22 || it < 9 }
+    private fun nightIsh(st: LiveStats, now: Long): Boolean = localHour(st, now).let { it >= 20 || it < 12 }
+
+    private fun restAt(st: LiveStats): Long = if (st.statusAt > 0L) st.statusAt else st.updatedAt
+
+    private fun predictRest(st: LiveStats, restStart: Long, charging: Boolean, now: Long): String {
+        val restDur = if (restStart > 0L) (now - restStart).coerceAtLeast(0L) else 0L
+        val isNight = night(st, now)
+        val isNightIsh = nightIsh(st, now)
+        val sleep = (isNight && restDur > 30 * 60_000L) ||
+            (charging && isNight && restDur > 20 * 60_000L) ||
+            (isNightIsh && restDur > 4 * 3_600_000L)
+        if (sleep) return SLEEP
+        if (charging) return CHARGE
+        val afterMove = st.lastMoveAt > 0L && restStart >= st.lastMoveAt && (restStart - st.lastMoveAt) < 20 * 60_000L
+        if (afterMove && restDur < 3 * 3_600_000L) return OUT
+        if (restDur > 45 * 60_000L) return BUSY
+        return IDLE
     }
 
-    /** What to show for [st] at [now]: long rests become sleep, stale activities fade to away. */
+    /** What to show for [st] at [now]: predicts sleep/busy/out/idle from rests and treats stale reports as rest. */
     fun effective(st: LiveStats?, now: Long = System.currentTimeMillis()): String {
-        if (st == null || st.status.isEmpty()) return NONE
-        val since = now - st.statusAt
-        val silent = now - st.updatedAt
+        if (st == null) return NONE
+        val silent = if (st.updatedAt > 0L) (now - st.updatedAt).coerceAtLeast(0L) else 0L
         return when (st.status) {
-            AWAY, CHARGE -> if ((since > 30 * 60_000L && night(st, now)) || since > 4 * 3_600_000L) SLEEP else st.status
-            // The owner's phone stopped reporting: don't leave them "riding" forever.
-            RIDE, CYCLE, WALK -> if (silent > 90 * 60_000L) AWAY else st.status
-            PHONE, MUSIC -> if (silent > 3 * 3_600_000L) (if (night(st, now)) SLEEP else AWAY) else st.status
+            GHOST -> GHOST
+            SLEEP, IDLE, BUSY, OUT -> st.status
+            AWAY, CHARGE -> predictRest(st, restAt(st), st.status == CHARGE || st.charging, now)
+            // The owner's phone stopped reporting: don't leave them moving forever.
+            RIDE, CYCLE, WALK -> if (st.updatedAt > 0L && silent > 30 * 60_000L) OUT else st.status
+            PHONE, MUSIC -> if (st.updatedAt > 0L && silent > 20 * 60_000L) {
+                predictRest(st, st.updatedAt, charging = false, now = now)
+            } else {
+                st.status
+            }
+            NONE -> predictRest(st, restAt(st), charging = st.charging, now = now)
             else -> st.status
+        }
+    }
+
+    /** Timestamp the avatar caption should count from (rest start, or updatedAt for stale data). */
+    fun since(st: LiveStats?, now: Long = System.currentTimeMillis()): Long {
+        if (st == null) return 0L
+        val silent = if (st.updatedAt > 0L) (now - st.updatedAt).coerceAtLeast(0L) else 0L
+        return when (st.status) {
+            PHONE, MUSIC -> if (st.updatedAt > 0L && silent > 20 * 60_000L) st.updatedAt else st.statusAt
+            RIDE, CYCLE, WALK -> if (st.updatedAt > 0L && silent > 30 * 60_000L) st.updatedAt else st.statusAt
+            NONE -> restAt(st)
+            else -> if (st.statusAt > 0L) st.statusAt else st.updatedAt
         }
     }
 }

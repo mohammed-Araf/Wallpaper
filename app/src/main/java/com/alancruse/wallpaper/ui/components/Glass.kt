@@ -29,6 +29,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -71,9 +72,39 @@ object Haptic {
 
 // ═════════════════════ Glass modifier ═════════════════════
 
+internal fun Modifier.glassShadowAndClip(shape: Shape, strong: Boolean, isDark: Boolean): Modifier {
+    val shadowColor = if (isDark) Color(0xFF1A0D05) else Color(0x99382416)
+    return this
+        .shadow(
+            elevation = if (strong) 12.dp else 8.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = shadowColor,
+            spotColor = shadowColor,
+        )
+        .clip(shape)
+}
+
+internal fun Modifier.glassRim(shape: Shape, c: WallpaperColors): Modifier = this
+    .background(Brush.verticalGradient(listOf(c.glassHighlight.copy(alpha = c.glassHighlight.alpha * 0.2f), Color.Transparent), endY = 120f))
+    .border(
+        1.dp,
+        Brush.linearGradient(
+            listOf(
+                c.glassHighlight,
+                c.glassBorder,
+                c.glassBorder.copy(alpha = c.glassBorder.alpha * 0.55f),
+                c.glassBorder.copy(alpha = c.glassBorder.alpha * 0.35f),
+            ),
+            start = Offset.Zero,
+            end = Offset.Infinite,
+        ),
+        shape
+    )
+
 /**
- * Liquid-glass surface: live backdrop blur (API 31+, when a HazeState is provided),
- * translucent tint, a top specular sheen and a gradient hairline edge.
+ * Liquid-glass surface: soft outer shadow, live backdrop blur (API 31+, when a HazeState is provided),
+ * warm translucent tint, a subtle sheen and a gradient cream rim hairline edge.
  */
 fun Modifier.glass(shape: Shape, strong: Boolean = false, tint: Color? = null): Modifier = composed {
     val c = LocalWallpaperColors.current
@@ -81,30 +112,26 @@ fun Modifier.glass(shape: Shape, strong: Boolean = false, tint: Color? = null): 
     val haze = LocalHazeState.current
     val fill = tint ?: if (strong) c.glassFillStrong else c.glassFill
     val useBlur = haze != null && settings.glassBlur && Build.VERSION.SDK_INT >= 31
-    val base = this.clip(shape)
+    val fallbackFill = if (c.isDark) Color(0xEB382416) else Color(0xF0FFF6EA)
+    val base = this.glassShadowAndClip(shape, strong, c.isDark)
     val blurred = if (useBlur) base.hazeChild(
         state = haze!!,
         style = HazeStyle(
             backgroundColor = c.background,
             tint = HazeTint(fill),
-            blurRadius = if (strong) 28.dp else 22.dp,
+            blurRadius = if (strong) 26.dp else 24.dp,
             noiseFactor = 0.04f,
-            fallbackTint = HazeTint(c.cardSurface.copy(alpha = 0.92f)),
+            fallbackTint = HazeTint(fallbackFill),
         )
     ) else base.background(
-        // No live blur: more opaque fill so text stays legible
-        if (strong || haze != null) c.cardSurface.copy(alpha = if (c.isDark) 0.9f else 0.94f) else fill
+        // No live blur: near-opaque warm fill so text stays legible
+        when {
+            tint != null -> if (strong || haze != null) tint.copy(alpha = 0.92f) else tint
+            strong || haze != null -> fallbackFill
+            else -> fill
+        }
     )
-    blurred
-        .background(Brush.verticalGradient(listOf(c.glassHighlight.copy(alpha = c.glassHighlight.alpha * 0.25f), Color.Transparent), endY = 120f))
-        .border(
-            1.dp,
-            Brush.linearGradient(
-                listOf(c.glassHighlight, c.glassBorder, c.glassBorder, c.glassHighlight.copy(alpha = c.glassHighlight.alpha * 0.4f)),
-                start = Offset.Zero, end = Offset.Infinite
-            ),
-            shape
-        )
+    blurred.glassRim(shape, c)
 }
 
 // ═════════════════════ Background ═════════════════════
@@ -153,6 +180,7 @@ fun GlassIconButton(
     tint: Color? = null,
     strong: Boolean = false,
     contentDescription: String? = null,
+    liquid: Boolean = false,
 ) {
     val src = remember { MutableInteractionSource() }
     val haptic = rememberHaptics()
@@ -165,7 +193,10 @@ fun GlassIconButton(
         modifier
             .pressScale(src)
             .size(size)
-            .glass(CircleShape, strong)
+            .then(
+                if (liquid) Modifier.liquidGlass(CircleShape, size / 2, strong = strong)
+                else Modifier.glass(CircleShape, strong)
+            )
             .background(bg, CircleShape)
             .alpha(if (enabled) 1f else 0.35f)
             .clickable(src, null, enabled = enabled) { haptic(Haptic.Tick); onClick() },
@@ -204,6 +235,7 @@ fun AccentButton(
     loading: Boolean = false,
     color: Color? = null,
     height: Dp = 54.dp,
+    clickableWhenDisabled: Boolean = false,
 ) {
     val src = remember { MutableInteractionSource() }
     val haptic = rememberHaptics()
@@ -214,7 +246,7 @@ fun AccentButton(
         modifier.pressScale(src, 0.96f).height(height).clip(RoundedCornerShape(height / 2))
             .background(if (enabled) bg else c.elevatedSurface)
             .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.Transparent)))
-            .clickable(src, null, enabled = enabled && !loading) { haptic(Haptic.Confirm); onClick() }
+            .clickable(src, null, enabled = (enabled || clickableWhenDisabled) && !loading) { haptic(Haptic.Confirm); onClick() }
             .padding(horizontal = 22.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -341,21 +373,28 @@ fun SettingRow(
     title: String,
     onClick: (() -> Unit)? = null,
     titleColor: Color? = null,
+    subtitle: String? = null,
     trailing: @Composable (() -> Unit)? = { if (onClick != null) Icon(Icons.Rounded.ChevronRight, null, tint = LocalWallpaperColors.current.textMuted) },
 ) {
+    val c = LocalWallpaperColors.current
     val haptic = rememberHaptics()
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
-    val hl by animateColorAsState(if (pressed) LocalWallpaperColors.current.textPrimary.copy(alpha = 0.07f) else Color.Transparent, tween(140), label = "hl")
+    val hl by animateColorAsState(if (pressed) c.textPrimary.copy(alpha = 0.07f) else Color.Transparent, tween(140), label = "hl")
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).pressScale(src, 0.98f).background(hl)
             .then(if (onClick != null) Modifier.clickable(src, null) { haptic(Haptic.Tick); onClick() } else Modifier)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = if (subtitle != null) 10.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconBadge(icon, color)
         Spacer(Modifier.width(14.dp))
-        Text(title, color = titleColor ?: LocalWallpaperColors.current.textPrimary, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, color = titleColor ?: c.textPrimary, fontSize = 16.sp)
+            if (subtitle != null) {
+                Text(subtitle, color = c.textMuted, fontSize = 12.sp, lineHeight = 16.sp)
+            }
+        }
         trailing?.invoke()
     }
 }
@@ -376,13 +415,14 @@ fun GlassTopBar(
     title: String?,
     onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    liquid: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
         modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (onBack != null) GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, onBack, contentDescription = "Back")
+        if (onBack != null) GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, onBack, contentDescription = "Back", liquid = liquid)
         if (title != null) Text(
             title, color = LocalWallpaperColors.current.textPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold,
             letterSpacing = (-0.5).sp, modifier = Modifier.padding(start = if (onBack != null) 14.dp else 4.dp)
@@ -418,7 +458,7 @@ fun GlassSheet(
             Column(
                 Modifier.fillMaxWidth().padding(8.dp).navigationBarsPadding()
                     .dragToDismiss(onDismiss)
-                    .glass(RoundedCornerShape(32.dp), strong = true, tint = c.cardSurface.copy(alpha = if (c.isDark) 0.75f else 0.85f))
+                    .liquidGlass(RoundedCornerShape(32.dp), 32.dp, strong = true)
                     .clickable(remember { MutableInteractionSource() }, null) {}
                     .padding(horizontal = 18.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally

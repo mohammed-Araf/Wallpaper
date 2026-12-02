@@ -24,6 +24,12 @@
     <!-- Auto-switch schedule alarms -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Always-on live status foreground service -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <uses-feature
         android:name="android.software.live_wallpaper"
@@ -84,13 +90,19 @@
             </intent-filter>
         </receiver>
 
-        <!-- Auto-switch wallpaper receiver (alarms + boot) -->
+        <!-- Auto-switch wallpaper receiver (alarms + boot + update) -->
         <receiver android:name=".system.WallpaperSwitchReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Self-update PackageInstaller session result receiver -->
+        <receiver
+            android:name=".update.UpdateResultReceiver"
+            android:exported="false" />
         
         <!-- FCM Service -->
         <service
@@ -105,6 +117,16 @@
         <service
             android:name=".wallpaper.LockscreenWallpaperService"
             android:exported="false" />
+
+        <!-- Always-on live status foreground service -->
+        <service
+            android:name=".live.LiveTrackerService"
+            android:exported="false"
+            android:foregroundServiceType="location|health|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Shares the user's live activity status with their paired partner" />
+        </service>
 
     </application>
 </manifest>

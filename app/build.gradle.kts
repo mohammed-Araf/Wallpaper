@@ -1,3 +1,6 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -13,8 +16,12 @@ android {
         applicationId = "com.alancruse.wallpaper"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "3.4.0"
+        val envVersionCode = System.getenv("VERSION_CODE")?.takeIf { it.isNotBlank() }?.toInt()
+        val resolvedVersionCode = if (envVersionCode != null) maxOf(envVersionCode, 7) else 6
+        val resolvedVersionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "3.5.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
+        buildConfigField("String", "UPDATE_REPO", "\"mohammed-Araf/Wallpaper\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -22,9 +29,60 @@ android {
         }
     }
 
+    val releaseSigning = run {
+        val envPath = System.getenv("RELEASE_KEYSTORE_PATH")
+        val envStorePassword = System.getenv("RELEASE_STORE_PASSWORD")
+        val envKeyAlias = System.getenv("RELEASE_KEY_ALIAS")
+        val envKeyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+        if (!envPath.isNullOrBlank() && !envStorePassword.isNullOrBlank() &&
+            !envKeyAlias.isNullOrBlank() && !envKeyPassword.isNullOrBlank()
+        ) {
+            signingConfigs.create("release") {
+                storeFile = file(envPath)
+                storePassword = envStorePassword
+                keyAlias = envKeyAlias
+                keyPassword = envKeyPassword
+            }
+        } else {
+            val propsFile = File("${System.getProperty("user.home")}/.android/wallpaper-release/keystore.properties")
+            if (propsFile.isFile) {
+                val props = Properties().apply { propsFile.inputStream().use { load(it) } }
+                val storeFileProp = props.getProperty("storeFile")?.trim()
+                val storePassProp = props.getProperty("storePassword")?.trim()
+                val keyAliasProp = props.getProperty("keyAlias")?.trim()
+                val keyPassProp = props.getProperty("keyPassword")?.trim()
+                if (!storeFileProp.isNullOrEmpty() && !storePassProp.isNullOrEmpty() &&
+                    !keyAliasProp.isNullOrEmpty() && !keyPassProp.isNullOrEmpty()
+                ) {
+                    val ksFile = File(storeFileProp).let {
+                        if (it.isAbsolute) it else File(propsFile.parentFile, storeFileProp)
+                    }
+                    signingConfigs.create("release") {
+                        storeFile = ksFile
+                        storePassword = storePassProp
+                        keyAlias = keyAliasProp
+                        keyPassword = keyPassProp
+                    }
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (releaseSigning != null) {
+                signingConfig = releaseSigning
+            }
+        }
         release {
             isMinifyEnabled = false
+            if (releaseSigning != null) {
+                signingConfig = releaseSigning
+            }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -58,6 +116,9 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.animation:animation")
     implementation("dev.chrisbanes.haze:haze:1.1.1")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+    // Play services pulls in an old Fragment; registerForActivityResult needs 1.3+ (release lint).
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("com.google.android.gms:play-services-location:21.3.0")

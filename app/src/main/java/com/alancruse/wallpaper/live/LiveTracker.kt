@@ -65,6 +65,7 @@ object LiveTracker {
         if (refs++ > 0) return
         app = ctx.applicationContext
         loadDay()
+        loadStatus()
         watchRooms()
         LiveBoard.observe(onBoard)
     }
@@ -73,12 +74,12 @@ object LiveTracker {
     fun release() {
         if (refs == 0 || --refs > 0) return
         LiveBoard.unobserve(onBoard)
+        stopSteps(); stopLocation(); stopStatus()
         roomListeners.values.forEach { (r, l) -> r.removeEventListener(l) }
         roomListeners.clear(); roomNeeds.clear(); roomAvatars.clear(); roomPets.clear()
         handler.removeCallbacks(petCheck)
         nudgeListeners.values.forEach { (r, l) -> r.removeEventListener(l) }; nudgeListeners.clear()
         distWatched.forEach { LiveBoard.unwatchPresence(it) }; distWatched.clear()
-        stopSteps(); stopLocation(); stopStatus()
         flushStats(force = true)
     }
 
@@ -122,7 +123,15 @@ object LiveTracker {
                     roomAvatars[id] = st.filter { StickerKinds.needsStatus(it.kind) && it.owner.isNotEmpty() && it.owner != me }
                         .associate { it.owner to it.label }
                     roomPets[id] = if (st.any { StickerKinds.isPet(it.kind) }) keyed else emptyList()
+                    val hadSticker = hasMeSticker
+                    if (needStatus) {
+                        hasMeSticker = true
+                        saveStatus()
+                    } else if (roomNeeds.keys.containsAll(rooms)) {
+                        clearStatus()
+                    }
                     apply()
+                    if (hadSticker && !hasMeSticker) flushStats(force = true)
                     checkBatteries()
                     checkPets()
                 }
@@ -520,7 +529,38 @@ object LiveTracker {
     private var statusAt = 0L
     private var restSince = 0L         // start of the current rest (screen off, not moving)
     private var lastRestSince = 0L     // the rest before a short wake, so a 3 a.m. peek doesn't reset sleep
+    private var lastMove = ""          // last movement status (ride, cycle, walk)
+    private var lastMoveAt = 0L        // when that movement ended
+    private var hasMeSticker = false
     private var transitionsPi: android.app.PendingIntent? = null
+
+    private fun loadStatus() {
+        status = prefs.getString("status", Status.NONE) ?: Status.NONE
+        statusAt = prefs.getLong("status_at", 0L)
+        restSince = prefs.getLong("rest_since", 0L)
+        lastRestSince = prefs.getLong("last_rest_since", 0L)
+        lastMove = prefs.getString("last_move", "") ?: ""
+        lastMoveAt = prefs.getLong("last_move_at", 0L)
+        hasMeSticker = prefs.getBoolean("has_me_sticker", status.isNotEmpty())
+    }
+
+    private fun saveStatus() {
+        prefs.edit()
+            .putString("status", status)
+            .putLong("status_at", statusAt)
+            .putLong("rest_since", restSince)
+            .putLong("last_rest_since", lastRestSince)
+            .putString("last_move", lastMove)
+            .putLong("last_move_at", lastMoveAt)
+            .putBoolean("has_me_sticker", hasMeSticker)
+            .apply()
+    }
+
+    private fun clearStatus() {
+        status = Status.NONE; statusAt = 0L; restSince = 0L; lastRestSince = 0L
+        lastMove = ""; lastMoveAt = 0L; hasMeSticker = false
+        saveStatus()
+    }
 
     private val statusReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(ctx: Context, i: android.content.Intent) {
@@ -560,7 +600,13 @@ object LiveTracker {
     }
 
     private val tick = object : Runnable {
-        override fun run() { if (statusOn) { evaluate(); handler.postDelayed(this, 2 * 60_000L) } }
+        override fun run() {
+            if (statusOn) {
+                evaluate()
+                if (System.currentTimeMillis() - lastWrite >= 15 * 60_000L) flushStats(force = true)
+                handler.postDelayed(this, 2 * 60_000L)
+            }
+        }
     }
     private val settle = Runnable { if (statusOn) evaluate(allowWake = true) }
 
@@ -592,8 +638,9 @@ object LiveTracker {
             ActivityRecognition.getClient(app).requestActivityTransitionUpdates(req, pi)
             transitionsPi = pi
         } catch (e: Exception) { Log.w(TAG, "activity transitions unavailable", e) }
-        restSince = System.currentTimeMillis()
+        if (restSince <= 0L) restSince = System.currentTimeMillis()
         evaluate(allowWake = true)
+        if (lastWrite == 0L) flushStats()
         handler.postDelayed(tick, 2 * 60_000L)
     }
 
@@ -605,7 +652,14 @@ object LiveTracker {
         try { app.unregisterReceiver(statusReceiver) } catch (_: Exception) {}
         transitionsPi?.let { pi -> try { ActivityRecognition.getClient(app).removeActivityTransitionUpdates(pi) } catch (_: Exception) {} }
         transitionsPi = null
-        status = Status.NONE; activity = ""
+        val now = System.currentTimeMillis()
+        if (status == Status.PHONE || status == Status.MUSIC) {
+            status = Status.AWAY
+            statusAt = now
+            restSince = now
+        }
+        activity = ""
+        saveStatus()
         flushStats(force = true)
     }
 
@@ -634,6 +688,10 @@ object LiveTracker {
         val waking = status in Status.REST && (next == Status.PHONE || next == Status.MUSIC)
         if (waking && !allowWake) { handler.removeCallbacks(settle); handler.postDelayed(settle, 10_000L); return }
         val now = System.currentTimeMillis()
+        if (status in Status.MOVE) {
+            lastMove = status
+            lastMoveAt = now
+        }
         if (next in Status.REST) {
             if (status !in Status.REST) {
                 val shortWake = (status == Status.PHONE || status == Status.MUSIC) && now - statusAt < 2 * 60_000L && lastRestSince > 0
@@ -645,6 +703,7 @@ object LiveTracker {
             statusAt = now
         }
         status = next
+        saveStatus()
         Log.d(TAG, "status → $status")
         flushStats(force = true)
     }
@@ -659,12 +718,28 @@ object LiveTracker {
         val now = System.currentTimeMillis()
         val on = statusOn
         val ghost = ghosting()
+        val hasSticker = needStatus || hasMeSticker
+        val publishedStatus = when {
+            !hasSticker -> Status.NONE
+            ghost -> Status.GHOST
+            status.isNotEmpty() -> status
+            on -> Status.AWAY
+            else -> Status.NONE
+        }
+        val publishedStatusAt = when {
+            !hasSticker -> 0L
+            ghost -> ghostPrefs(app).getLong("since", now)
+            publishedStatus.isNotEmpty() -> statusAt
+            else -> 0L
+        }
         val stats = LiveStats(
             stepsToday, kmToday(), if (!ghost && now - speedAt < 5 * 60_000L) speed else 0f, if (ghost) 0L else speedAt, day, name, now,
-            status = when { ghost && needStatus -> Status.GHOST; on -> status; else -> "" },
-            statusAt = when { ghost && needStatus -> ghostPrefs(app).getLong("since", now); on -> statusAt; else -> 0L },
+            status = publishedStatus,
+            statusAt = publishedStatusAt,
             battery = if (on && !ghost) battery else -1, charging = on && !ghost && plugged,
             tz = TimeZone.getDefault().getOffset(now) / 60_000,
+            lastMoveAt = if (!ghost && hasSticker) lastMoveAt else 0L,
+            lastMove = if (!ghost && hasSticker) lastMove else "",
         )
         LiveBoard.putMyStats(stats)
         val due = force || now - lastWrite > 60_000L || (lastWrittenSteps >= 0 && stepsToday - lastWrittenSteps >= 200)

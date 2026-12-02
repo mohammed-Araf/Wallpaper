@@ -157,6 +157,10 @@ class PairingPrefs(context: Context) {
         get() = prefs.getBoolean("permissions_onboarded", false)
         set(value) = prefs.edit().putBoolean("permissions_onboarded", value).apply()
 
+    var autoStartConfirmed: Boolean
+        get() = prefs.getBoolean("auto_start_confirmed", false)
+        set(value) = prefs.edit().putBoolean("auto_start_confirmed", value).apply()
+
     var developerPaired: Boolean
         get() = prefs.getBoolean("developer_paired", false)
         set(value) = prefs.edit().putBoolean("developer_paired", value).apply()

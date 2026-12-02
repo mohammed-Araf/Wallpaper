@@ -54,6 +54,7 @@ class GoogleAuthManager(private val context: Context) {
     fun getCurrentUser() = auth.currentUser
     
     fun signOut() {
+        com.alancruse.wallpaper.live.LiveTrackerService.stop(context)
         auth.signOut()
         signInClient.signOut()
     }

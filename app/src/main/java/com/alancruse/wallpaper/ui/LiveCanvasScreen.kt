@@ -145,6 +145,7 @@ fun LiveCanvasScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val sync = syncManager
     val hazeState = remember { HazeState() }
+    val liquidBackdrop = rememberLiquidBackdropState()
 
     LaunchedEffect(settings.smoothStrokes) { sync.smoothPaths = settings.smoothStrokes }
 
@@ -157,7 +158,7 @@ fun LiveCanvasScreen(
     var redraw by remember { mutableIntStateOf(0) }
 
     // ── Tool state ──
-    var tool by remember { mutableStateOf(if (readOnly) Tool.MOVE else Tool.PEN) }
+    var tool by remember { mutableStateOf(Tool.MOVE) }
     var trayOpen by remember { mutableStateOf(false) }
     var penColor by remember { mutableStateOf(Color.White) }
     var penAlpha by remember { mutableFloatStateOf(1f) }
@@ -473,7 +474,7 @@ fun LiveCanvasScreen(
 
         // ═════════ Drawing surface (blur source for the glass chrome) ═════════
         Canvas(
-            Modifier.fillMaxSize().haze(hazeState).background(bgColor)
+            Modifier.fillMaxSize().haze(hazeState).liquidBackdrop(liquidBackdrop).background(bgColor)
                 .pointerInput(sync, readOnly) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -777,7 +778,7 @@ fun LiveCanvasScreen(
         }
 
         // ═════════ Glass chrome ═════════
-        CompositionLocalProvider(LocalHazeState provides hazeState) {
+        CompositionLocalProvider(LocalHazeState provides hazeState, LocalLiquidBackdrop provides liquidBackdrop) {
             AnimatedVisibility(
                 chrome && !draggingEl, enter = fadeIn() + slideInVertically { -it }, exit = fadeOut() + slideOutVertically { -it },
                 modifier = Modifier.align(Alignment.TopCenter)
@@ -786,11 +787,11 @@ fun LiveCanvasScreen(
                     Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, { if (editing != null) commitText(); onDone() }, strong = true, contentDescription = "Back")
+                    GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, { if (editing != null) commitText(); onDone() }, strong = true, contentDescription = "Back", liquid = true)
                     Spacer(Modifier.width(10.dp))
                     val room = rooms.firstOrNull { it.roomId == sync.roomId }
                     Row(
-                        Modifier.weight(1f, fill = false).height(46.dp).glass(CircleShape, strong = true)
+                        Modifier.weight(1f, fill = false).height(46.dp).liquidGlass(CircleShape, 100.dp, strong = true)
                             .clickable(enabled = rooms.size > 1) { haptic(Haptic.Tick); showRooms = true }
                             .padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -802,7 +803,7 @@ fun LiveCanvasScreen(
                         if (rooms.size > 1) Icon(Icons.Rounded.UnfoldMore, null, tint = c.textMuted, modifier = Modifier.size(18.dp))
                     }
                     Spacer(Modifier.weight(0.01f).widthIn(min = 10.dp))
-                    Row(Modifier.glass(CircleShape, strong = true).padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.liquidGlass(CircleShape, 100.dp, strong = true).padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (!readOnly) {
                             BareIconButton(Icons.AutoMirrored.Rounded.Undo, { sync.undoLast() }, enabled = sync.canUndo.value, contentDescription = "Undo")
                             BareIconButton(Icons.AutoMirrored.Rounded.Redo, { sync.redoLast() }, enabled = sync.canRedo.value, contentDescription = "Redo")
@@ -819,7 +820,7 @@ fun LiveCanvasScreen(
                 }
                 AnimatedVisibility(chrome && (viewScale != 1f || viewOffset != Offset.Zero), enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
                     Row(
-                        Modifier.glass(CircleShape, strong = true).clickable { haptic(Haptic.Tick); resetView() }.padding(horizontal = 14.dp, vertical = 8.dp),
+                        Modifier.liquidGlass(CircleShape, 100.dp, strong = true).clickable { haptic(Haptic.Tick); resetView() }.padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Rounded.ZoomOutMap, null, tint = c.textPrimary, modifier = Modifier.size(16.dp))
@@ -841,7 +842,7 @@ fun LiveCanvasScreen(
                 ) {
                     Column(
                         Modifier.padding(horizontal = 14.dp).padding(bottom = 10.dp).widthIn(max = 420.dp)
-                            .glass(RoundedCornerShape(28.dp), strong = true).padding(14.dp),
+                            .liquidGlass(RoundedCornerShape(28.dp), 28.dp, strong = true).padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         when (tool) {
@@ -872,7 +873,7 @@ fun LiveCanvasScreen(
 
                 AnimatedVisibility(chrome && !draggingEl && editing == null && plateEdit == null, enter = fadeIn() + slideInVertically { it }, exit = fadeOut() + slideOutVertically { it }) {
                     Row(
-                        Modifier.glass(CircleShape, strong = true).padding(5.dp),
+                        Modifier.liquidGlass(CircleShape, 100.dp, strong = true).padding(5.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically
                     ) {
                         @Composable
@@ -903,7 +904,7 @@ fun LiveCanvasScreen(
                         haptic(Haptic.Confirm); plateEdit = null; keyboard?.hide()
                     }
                     Row(
-                        Modifier.padding(horizontal = 12.dp).widthIn(max = 460.dp).glass(RoundedCornerShape(28.dp), strong = true).padding(8.dp),
+                        Modifier.padding(horizontal = 12.dp).widthIn(max = 460.dp).liquidGlass(RoundedCornerShape(28.dp), 28.dp, strong = true).padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFFFFF1CC)), contentAlignment = Alignment.Center) {
@@ -931,7 +932,7 @@ fun LiveCanvasScreen(
             ) {
                 val e = editing
                 if (e != null) Column(
-                    Modifier.padding(horizontal = 12.dp).widthIn(max = 460.dp).glass(RoundedCornerShape(28.dp), strong = true).padding(10.dp),
+                    Modifier.padding(horizontal = 12.dp).widthIn(max = 460.dp).liquidGlass(RoundedCornerShape(28.dp), 28.dp, strong = true).padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     val colArgb = e.color ?: penColor.copy(alpha = penAlpha).toArgb()
@@ -984,12 +985,12 @@ fun LiveCanvasScreen(
                         nc.restore()
                     }
                 } else Box(
-                    Modifier.size((64 * s).dp).glass(CircleShape, strong = true, tint = if (overBin) ErrorRed.copy(alpha = 0.6f) else null),
+                    Modifier.size((64 * s).dp).liquidGlass(CircleShape, 100.dp, strong = true, tint = if (overBin) ErrorRed.copy(alpha = 0.6f) else null),
                     contentAlignment = Alignment.Center
                 ) { Icon(Icons.Rounded.DeleteOutline, "Delete", tint = if (overBin) Color.White else c.textPrimary, modifier = Modifier.size((28 * s).dp)) }
             }
 
-            if (uploading) Box(Modifier.align(Alignment.Center).size(72.dp).glass(RoundedCornerShape(24.dp), strong = true), contentAlignment = Alignment.Center) {
+            if (uploading) Box(Modifier.align(Alignment.Center).size(72.dp).liquidGlass(RoundedCornerShape(24.dp), 24.dp, strong = true), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.size(28.dp), color = c.accent, strokeWidth = 2.5.dp)
             }
 
@@ -1159,69 +1160,69 @@ fun LiveCanvasScreen(
                     }
                 }
             }
-        }
 
-        // ═════════ Pet tools: drag food anywhere, drag the hand onto the pet ═════════
-        val focused = focusedPet()
-        val petAlive = focused != null && !Pet.isDead(focused.second, sync.sharedStickers, System.currentTimeMillis())
-        val toolsOn = petAlive && !readOnly && !draggingEl
-        @Composable
-        fun PetTool(which: String, label: String, align: Alignment, fromLeft: Boolean) {
-            AnimatedVisibility(
-                toolsOn, modifier = Modifier.align(align).navigationBarsPadding().padding(bottom = 96.dp, start = 18.dp, end = 18.dp),
-                enter = slideInHorizontally(Motion.bouncy()) { if (fromLeft) -it * 2 else it * 2 } + fadeIn(),
-                exit = slideOutHorizontally { if (fromLeft) -it * 2 else it * 2 } + fadeOut()
-            ) {
-                var chipPos by remember { mutableStateOf(Offset.Zero) }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        Modifier.size(78.dp).glass(CircleShape, strong = true)
-                            .onGloballyPositioned { chipPos = it.positionInRoot() }
-                            .pointerInput(which) {
-                                detectDragGestures(
-                                    onDragStart = { o -> toolDrag = which; toolPos = chipPos + o; haptic(Haptic.Tick) },
-                                    onDrag = { ch, amt -> ch.consume(); toolPos += amt },
-                                    onDragEnd = {
-                                        val drop = toCanvas(toolPos + Offset(0f, -DRAG_LIFT))
-                                        val now = System.currentTimeMillis()
-                                        val fp = focusedPet()
-                                        if (which == "food") {
-                                            val sz = placeSize("w:food")
-                                            sync.pushSticker(StickerElement(emoji = FallbackEmoji["w:food"] ?: "🥣", kind = "w:food", label = myName(),
-                                                x = drop.x, y = drop.y + sz * 0.3f, size = sz))
-                                            haptic(Haptic.Confirm)
-                                        } else if (fp != null) {
-                                            val (key, pet) = fp
-                                            val pose = Pet.pose(pet, now, sync.sharedStickers)
-                                            val reach = pet.size * pet.scale * pose.stage.scale * 0.75f + 40f / viewScale
-                                            val cy = pose.y - pet.size * pet.scale * 0.35f
-                                            val hit = kotlin.math.hypot(drop.x - pose.x, drop.y - cy) < reach
-                                            val r = if (hit) Pet.pet(pet, sync.sharedStickers, myName(), now, pose.x, pose.y) else null
-                                            if (r != null) { applyPet(key, r); haptic(Haptic.Confirm) } else haptic(Haptic.Reject)
-                                        }
-                                        toolDrag = null
-                                    },
-                                    onDragCancel = { toolDrag = null }
-                                )
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val t = frameMs
-                        Canvas(Modifier.size(56.dp).alpha(if (toolDrag == which) 0.25f else 1f)) {
-                            val k = size.minDimension / 60f
-                            val nc = drawContext.canvas.nativeCanvas
-                            nc.save(); nc.translate(size.width / 2, size.height / 2); nc.scale(k, k)
-                            if (which == "food") StickerArt.bowlIcon(nc, t) else { nc.translate(0f, 4f); StickerArt.hand(nc) }
-                            nc.restore()
+            // ═════════ Pet tools: drag food anywhere, drag the hand onto the pet ═════════
+            val focused = focusedPet()
+            val petAlive = focused != null && !Pet.isDead(focused.second, sync.sharedStickers, System.currentTimeMillis())
+            val toolsOn = petAlive && !readOnly && !draggingEl
+            @Composable
+            fun PetTool(which: String, label: String, align: Alignment, fromLeft: Boolean) {
+                AnimatedVisibility(
+                    toolsOn, modifier = Modifier.align(align).navigationBarsPadding().padding(bottom = 96.dp, start = 18.dp, end = 18.dp),
+                    enter = slideInHorizontally(Motion.bouncy()) { if (fromLeft) -it * 2 else it * 2 } + fadeIn(),
+                    exit = slideOutHorizontally { if (fromLeft) -it * 2 else it * 2 } + fadeOut()
+                ) {
+                    var chipPos by remember { mutableStateOf(Offset.Zero) }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            Modifier.size(78.dp).liquidGlass(CircleShape, 100.dp, strong = true)
+                                .onGloballyPositioned { chipPos = it.positionInRoot() }
+                                .pointerInput(which) {
+                                    detectDragGestures(
+                                        onDragStart = { o -> toolDrag = which; toolPos = chipPos + o; haptic(Haptic.Tick) },
+                                        onDrag = { ch, amt -> ch.consume(); toolPos += amt },
+                                        onDragEnd = {
+                                            val drop = toCanvas(toolPos + Offset(0f, -DRAG_LIFT))
+                                            val now = System.currentTimeMillis()
+                                            val fp = focusedPet()
+                                            if (which == "food") {
+                                                val sz = placeSize("w:food")
+                                                sync.pushSticker(StickerElement(emoji = FallbackEmoji["w:food"] ?: "🥣", kind = "w:food", label = myName(),
+                                                    x = drop.x, y = drop.y + sz * 0.3f, size = sz))
+                                                haptic(Haptic.Confirm)
+                                            } else if (fp != null) {
+                                                val (key, pet) = fp
+                                                val pose = Pet.pose(pet, now, sync.sharedStickers)
+                                                val reach = pet.size * pet.scale * pose.stage.scale * 0.75f + 40f / viewScale
+                                                val cy = pose.y - pet.size * pet.scale * 0.35f
+                                                val hit = kotlin.math.hypot(drop.x - pose.x, drop.y - cy) < reach
+                                                val r = if (hit) Pet.pet(pet, sync.sharedStickers, myName(), now, pose.x, pose.y) else null
+                                                if (r != null) { applyPet(key, r); haptic(Haptic.Confirm) } else haptic(Haptic.Reject)
+                                            }
+                                            toolDrag = null
+                                        },
+                                        onDragCancel = { toolDrag = null }
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val t = frameMs
+                            Canvas(Modifier.size(56.dp).alpha(if (toolDrag == which) 0.25f else 1f)) {
+                                val k = size.minDimension / 60f
+                                val nc = drawContext.canvas.nativeCanvas
+                                nc.save(); nc.translate(size.width / 2, size.height / 2); nc.scale(k, k)
+                                if (which == "food") StickerArt.bowlIcon(nc, t) else { nc.translate(0f, 4f); StickerArt.hand(nc) }
+                                nc.restore()
+                            }
                         }
+                        Text(label, color = c.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 6.dp).liquidGlass(CircleShape, 100.dp, strong = true).padding(horizontal = 10.dp, vertical = 3.dp))
                     }
-                    Text(label, color = c.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(top = 6.dp).glass(CircleShape, strong = true).padding(horizontal = 10.dp, vertical = 3.dp))
                 }
             }
+            PetTool("food", "Food", Alignment.BottomStart, fromLeft = true)
+            PetTool("hand", "Pet", Alignment.BottomEnd, fromLeft = false)
         }
-        PetTool("food", "Food", Alignment.BottomStart, fromLeft = true)
-        PetTool("hand", "Pet", Alignment.BottomEnd, fromLeft = false)
 
         // ═════════ Things being dragged out (on top of everything) ═════════
         toolDrag?.let { which ->
@@ -1485,7 +1486,8 @@ private fun AvatarBuilder(initial: AvatarLook, isNew: Boolean, onSave: (AvatarLo
     LaunchedEffect(Unit) { while (true) withFrameMillis { t = it } }
     val scenes = listOf(
         Status.PHONE to "Phone", Status.RIDE to "Riding", Status.WALK to "Walking", Status.MUSIC to "Music",
-        Status.CHARGE to "Charging", Status.SLEEP to "Sleeping", Status.CYCLE to "Cycling", Status.AWAY to "Chilling", Status.GHOST to "Ghost",
+        Status.CHARGE to "Charging", Status.SLEEP to "Sleeping", Status.CYCLE to "Cycling",
+        Status.IDLE to "Phone down", Status.BUSY to "Busy", Status.OUT to "Out", Status.GHOST to "Ghost",
     )
     var scene by remember { mutableStateOf(Status.PHONE) }
     val src = remember(scene) {
@@ -1676,7 +1678,6 @@ private fun StickerMarket(
             Box(
                 Modifier.enterAnim(i).aspectRatio(if (StickerKinds.isWidget(k)) 1.45f else 1f).pressScale(src, 0.9f)
                     .alpha(if (dimmed) 0.15f else 1f)
-                    .clip(RoundedCornerShape(18.dp)).background(c.textPrimary.copy(alpha = 0.06f))
                     .onGloballyPositioned { cellPos = it.positionInRoot() }
                     // Hold to pick it up and drag it onto the canvas; tap drops it in the middle.
                     .pointerInput(k) {

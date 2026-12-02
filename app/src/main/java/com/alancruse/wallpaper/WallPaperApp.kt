@@ -1,6 +1,7 @@
 package com.alancruse.wallpaper
 
 import android.app.Application
+import com.alancruse.wallpaper.update.UpdateWorker
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.Query
@@ -16,6 +17,7 @@ class WallPaperApp : Application() {
                 setPersistenceEnabled(true)
             }
         } catch (_: Exception) { /* already initialised */ }
+        UpdateWorker.schedule(this)
     }
 }
 
