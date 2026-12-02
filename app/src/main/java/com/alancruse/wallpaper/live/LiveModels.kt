@@ -138,6 +138,8 @@ interface LiveSource {
     fun presence(roomId: String): Map<String, Presence>
     /** When [uid] last nudged me (epoch ms), so their avatar can wave on my screen. */
     fun nudgedAt(uid: String): Long = 0L
+    fun nudgeType(uid: String): String = TouchHaptics.TYPE_TOUCH
+    fun nudgeMs(uid: String): Int = 0
 }
 
 fun haversineKm(a: Presence, b: Presence): Double {

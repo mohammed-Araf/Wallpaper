@@ -20,6 +20,7 @@
     <!-- Required to set the wallpaper permanently -->
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- Permissions that require User Prompt/Special Access -->
     <!-- Required for FCM to wake up the app -->
@@ -109,6 +110,11 @@
         <!-- Self-update PackageInstaller session result receiver -->
         <receiver
             android:name=".update.UpdateResultReceiver"
+            android:exported="false" />
+
+        <!-- Notification quick reply for touches and hugs -->
+        <receiver
+            android:name=".live.NudgeReplyReceiver"
             android:exported="false" />
         
         <!-- FCM Service -->

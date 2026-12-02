@@ -24,9 +24,15 @@ object LiveBoard : LiveSource {
     override val myUid: String? get() = FirebaseAuth.getInstance().currentUser?.uid
     override fun stats(uid: String) = stats[uid]
     override fun presence(roomId: String) = presence[roomId] ?: emptyMap()
-    private val nudges = ConcurrentHashMap<String, Long>()
-    override fun nudgedAt(uid: String) = nudges[uid] ?: 0L
-    fun putNudge(from: String, at: Long) { nudges[from] = at; changed() }
+    private data class NudgeEntry(val at: Long, val type: String, val ms: Int)
+    private val nudges = ConcurrentHashMap<String, NudgeEntry>()
+    override fun nudgedAt(uid: String) = nudges[uid]?.at ?: 0L
+    override fun nudgeType(uid: String) = nudges[uid]?.type ?: TouchHaptics.TYPE_TOUCH
+    override fun nudgeMs(uid: String) = nudges[uid]?.ms ?: 0
+    fun putNudge(from: String, at: Long, type: String = TouchHaptics.TYPE_TOUCH, ms: Int = 0) {
+        nudges[from] = NudgeEntry(at, type, ms)
+        changed()
+    }
 
     fun observe(f: () -> Unit) { observers.add(f) }
     fun unobserve(f: () -> Unit) { observers.remove(f) }

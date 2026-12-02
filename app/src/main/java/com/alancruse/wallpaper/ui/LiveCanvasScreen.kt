@@ -43,8 +43,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -85,6 +90,7 @@ import com.alancruse.wallpaper.live.Status
 import androidx.compose.foundation.verticalScroll
 import com.alancruse.wallpaper.live.LiveTracker
 import com.alancruse.wallpaper.live.StickerKinds
+import com.alancruse.wallpaper.live.TouchHaptics
 import com.alancruse.wallpaper.wallpaper.StickerArt
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
@@ -93,6 +99,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -105,6 +112,39 @@ private data class TextEdit(
     val canvasX: Float, val canvasY: Float, val index: Int?, val value: String,
     val style: Int = 0, val font: Int = 0, val color: Int? = null,
 )
+
+private data class HugOverlayState(
+    val avatarCenter: Offset,
+    val avatarRadius: Float,
+    val fingerPos: Offset,
+    val progress: Float,
+    val elapsedMs: Long,
+)
+
+private data class HeartParticle(
+    val dx: Float,
+    val speedY: Float,
+    val swayPhase: Float,
+    val swayAmp: Float,
+    val radiusPx: Float,
+    val rotDeg: Float,
+    val color: Color,
+    val delayFrac: Float,
+)
+
+private data class HeartBurst(
+    val origin: Offset,
+    val startedAtMs: Long,
+    val particles: List<HeartParticle>,
+)
+
+private fun buildComposeHeartPath(path: Path, cx: Float, cy: Float, r: Float) {
+    path.reset()
+    path.moveTo(cx, cy + r * 0.9f)
+    path.cubicTo(cx - r * 1.25f, cy + r * 0.1f, cx - r * 0.95f, cy - r * 1.05f, cx, cy - r * 0.38f)
+    path.cubicTo(cx + r * 0.95f, cy - r * 1.05f, cx + r * 1.25f, cy + r * 0.1f, cx, cy + r * 0.9f)
+    path.close()
+}
 
 private fun TextEdit(t: TextElement, index: Int) = TextEdit(t.x, t.y, index, t.text, t.style, t.font, t.colorArgb)
 
@@ -205,6 +245,66 @@ fun LiveCanvasScreen(
         finishedListener = { if (it == 0f) petShown = null })
     val avatarPrefs = remember { context.getSharedPreferences("avatar", android.content.Context.MODE_PRIVATE) }
     var uploading by remember { mutableStateOf(false) }
+
+    // Touch / hug feedback & one-time discoverability hint
+    val currentSettings by rememberUpdatedState(settings)
+    var hugOverlay by remember { mutableStateOf<HugOverlayState?>(null) }
+    val heartBursts = remember { mutableStateListOf<HeartBurst>() }
+    var burstClockMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(heartBursts.size) {
+        if (heartBursts.isNotEmpty()) {
+            while (heartBursts.isNotEmpty()) {
+                withFrameMillis { now ->
+                    burstClockMs = now
+                    heartBursts.removeAll { now - it.startedAtMs >= 1_250L }
+                }
+            }
+        }
+    }
+    val heartOverlayPath = remember { Path() }
+    val burstColors = remember {
+        listOf(Color(0xFFFF4D6D), Color(0xFFFF758F), Color(0xFFFF8FA3), Color(0xFFFF3366))
+    }
+    fun spawnHeartBurst(origin: Offset) {
+        val now = android.os.SystemClock.uptimeMillis()
+        burstClockMs = now
+        val spreadPx = with(density) { 64.dp.toPx() }
+        val risePx = with(density) { 150.dp.toPx() }
+        val baseR = with(density) { 11.dp.toPx() }
+        val swayPx = with(density) { 12.dp.toPx() }
+        val particles = List(8) { i ->
+            val frac = (i - 3.5f) / 3.5f
+            HeartParticle(
+                dx = frac * spreadPx + ((i % 3) - 1) * spreadPx * 0.12f,
+                speedY = risePx * (0.78f + (i % 3) * 0.18f),
+                swayPhase = i * 1.1f,
+                swayAmp = swayPx * (0.6f + (i % 2) * 0.5f),
+                radiusPx = baseR * (0.78f + (i % 3) * 0.18f),
+                rotDeg = frac * 28f,
+                color = burstColors[i % burstColors.size],
+                delayFrac = (i % 4) * 0.045f,
+            )
+        }
+        heartBursts.add(HeartBurst(origin, now, particles))
+    }
+    fun avatarScreenCenter(st: StickerElement): Offset =
+        Offset(st.x * viewScale + viewOffset.x, StickerArt.centerY(st) * viewScale + viewOffset.y)
+    fun avatarRingRadius(st: StickerElement): Float =
+        maxOf(with(density) { 42.dp.toPx() }, 116f * (st.size * st.scale / 100f) * viewScale)
+
+    val myUidNow = FirebaseAuth.getInstance().currentUser?.uid
+    val hasOtherAvatar = sync.sharedStickers.any {
+        StickerKinds.needsStatus(it.kind) && it.owner.isNotEmpty() && it.owner != myUidNow
+    }
+    var showTouchHugHint by remember { mutableStateOf(false) }
+    LaunchedEffect(hasOtherAvatar) {
+        if (hasOtherAvatar && !avatarPrefs.getBoolean("touch_hug_hint_shown", false)) {
+            avatarPrefs.edit().putBoolean("touch_hug_hint_shown", true).apply()
+            showTouchHugHint = true
+            kotlinx.coroutines.delay(6_000L)
+            showTouchHugHint = false
+        }
+    }
 
     // Element drag → dustbin
     var draggingEl by remember { mutableStateOf(false) }
@@ -525,6 +625,39 @@ fun LiveCanvasScreen(
                         }
                         grabbed.let { g -> if (g == null || g.first != ElType.STICKER || sync.stickerKeys.getOrNull(g.second) != petFocus) petFocus = null }
 
+                        val currentUid = FirebaseAuth.getInstance().currentUser?.uid
+                        val hugTargetIndex = if (activeTool == Tool.MOVE && grabbed?.first == ElType.STICKER) {
+                            val idx = grabbed!!.second
+                            sync.sharedStickers.getOrNull(idx)?.takeIf {
+                                StickerKinds.needsStatus(it.kind) && it.owner.isNotEmpty() && it.owner != currentUid
+                            }?.let { idx }
+                        } else null
+                        val hugTargetOwner = hugTargetIndex?.let { sync.sharedStickers.getOrNull(it)?.owner }
+                        var hugging = false
+                        var hugSent = false
+                        var hugCancelled = false
+                        var hugStartPos = down.position
+                        var lastHugTick = t0
+                        val hugCancelPx = with(density) { 48.dp.toPx() }
+
+                        fun sendTouch(target: StickerElement) {
+                            if (LiveTracker.nudge(sync.roomId, target.owner, TouchHaptics.TYPE_TOUCH, 0)) {
+                                if (currentSettings.haptics) TouchHaptics.playTouch(context, respectRinger = false)
+                                spawnHeartBurst(avatarScreenCenter(target))
+                            } else {
+                                Toast.makeText(context, "Give it a sec 💗", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+
+                        fun sendHug(target: StickerElement, hugMs: Int, burstAt: Offset) {
+                            if (LiveTracker.nudge(sync.roomId, target.owner, TouchHaptics.TYPE_HUG, hugMs)) {
+                                haptic(Haptic.Confirm)
+                                spawnHeartBurst(burstAt)
+                            } else {
+                                Toast.makeText(context, "Give it a sec 💗", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+
                         // ── multi-finger tracking ──
                         var prevCount = 0
                         var prevCentroid = Offset.Zero
@@ -542,10 +675,48 @@ fun LiveCanvasScreen(
                         var snapTried = false
 
                         while (true) {
+                            val watchingHug = hugTargetIndex != null && canEdit && !draggingEl && !multi && !hugSent && !hugCancelled && maxPtr == 1
                             val holdable = activeTool == Tool.PEN && canEdit && settings.shapeSnap && !snapped && !snapTried && maxPtr == 1 && livePoints.size > 3
-                            val ev = if (holdable) withTimeoutOrNull(90L) { awaitPointerEvent() } else awaitPointerEvent()
+                            val ev = when {
+                                watchingHug -> withTimeoutOrNull(if (hugging) 16L else 40L) { awaitPointerEvent() }
+                                holdable -> withTimeoutOrNull(90L) { awaitPointerEvent() }
+                                else -> awaitPointerEvent()
+                            }
                             if (ev == null) {
-                                if (android.os.SystemClock.uptimeMillis() - holdSince > 520) {
+                                if (watchingHug) {
+                                    val now = android.os.SystemClock.uptimeMillis()
+                                    val elapsed = now - t0
+                                    val target = sync.sharedStickers.getOrNull(hugTargetIndex!!)?.takeIf { it.owner == hugTargetOwner }
+                                    if (target != null) {
+                                        if (!hugging && elapsed >= 400L) {
+                                            hugging = true
+                                            hugStartPos = lastPos
+                                            showTouchHugHint = false
+                                            haptic(Haptic.Tick)
+                                            lastHugTick = now
+                                        }
+                                        if (hugging) {
+                                            if (elapsed >= 10_000L) {
+                                                sendHug(target, 10_000, lastPos)
+                                                hugSent = true
+                                                hugging = false
+                                                hugOverlay = null
+                                            } else {
+                                                if (now - lastHugTick >= 350L) {
+                                                    haptic(Haptic.Tick)
+                                                    lastHugTick = now
+                                                }
+                                                hugOverlay = HugOverlayState(
+                                                    avatarCenter = avatarScreenCenter(target),
+                                                    avatarRadius = avatarRingRadius(target),
+                                                    fingerPos = lastPos,
+                                                    progress = (elapsed / 10_000f).coerceIn(0f, 1f),
+                                                    elapsedMs = elapsed,
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else if (holdable && android.os.SystemClock.uptimeMillis() - holdSince > 520) {
                                     val clean = ShapeSnap.snap(livePoints)
                                     if (clean != null) { livePoints.clear(); livePoints.addAll(clean); snapped = true; haptic(Haptic.Confirm); redraw++ }
                                     else snapTried = true
@@ -559,6 +730,49 @@ fun LiveCanvasScreen(
 
                             if (maxPtr == 1) {
                                 val ch = pressed[0]
+                                if (hugging) {
+                                    val d = ch.position - lastPos
+                                    lastPos = ch.position
+                                    if ((ch.position - hugStartPos).getDistance() > hugCancelPx) {
+                                        hugging = false
+                                        hugCancelled = true
+                                        hugOverlay = null
+                                        val g = grabbed
+                                        if (g != null && activeTool == Tool.MOVE) {
+                                            draggingEl = true
+                                            haptic(Haptic.Tick)
+                                            transformEl(g, d / viewScale, 1f, 0f)
+                                            updateBin(ch.position.y)
+                                        }
+                                        ch.consume()
+                                        continue
+                                    }
+                                    val now = ch.uptimeMillis
+                                    val elapsed = now - t0
+                                    val target = hugTargetIndex?.let { sync.sharedStickers.getOrNull(it) }?.takeIf { it.owner == hugTargetOwner }
+                                    if (target != null && !hugSent) {
+                                        if (elapsed >= 10_000L) {
+                                            sendHug(target, 10_000, lastPos)
+                                            hugSent = true
+                                            hugging = false
+                                            hugOverlay = null
+                                        } else {
+                                            if (now - lastHugTick >= 350L) {
+                                                haptic(Haptic.Tick)
+                                                lastHugTick = now
+                                            }
+                                            hugOverlay = HugOverlayState(
+                                                avatarCenter = avatarScreenCenter(target),
+                                                avatarRadius = avatarRingRadius(target),
+                                                fingerPos = lastPos,
+                                                progress = (elapsed / 10_000f).coerceIn(0f, 1f),
+                                                elapsedMs = elapsed,
+                                            )
+                                        }
+                                    }
+                                    ch.consume()
+                                    continue
+                                }
                                 val d = ch.position - lastPos
                                 travel += d.getDistance(); lastPos = ch.position
                                 val cp = toCanvas(ch.position)
@@ -577,10 +791,27 @@ fun LiveCanvasScreen(
                                         if (g != null) {
                                             // Small slop before a press becomes a drag, so taps stay taps.
                                             val canDrag = activeTool == Tool.MOVE || g.first == ElType.TEXT
-                                            if (canDrag && !draggingEl && travel > 10f) { draggingEl = true; haptic(Haptic.Tick) }
+                                            if (canDrag && !draggingEl && !hugging && travel > 10f) { draggingEl = true; haptic(Haptic.Tick) }
                                             if (draggingEl) {
                                                 transformEl(g, d / viewScale, 1f, 0f)
                                                 updateBin(ch.position.y)
+                                            } else if (hugTargetIndex != null && !hugSent && !hugCancelled && ch.uptimeMillis - t0 >= 400L) {
+                                                val target = sync.sharedStickers.getOrNull(hugTargetIndex)?.takeIf { it.owner == hugTargetOwner }
+                                                if (target != null) {
+                                                    hugging = true
+                                                    hugStartPos = lastPos
+                                                    showTouchHugHint = false
+                                                    haptic(Haptic.Tick)
+                                                    lastHugTick = ch.uptimeMillis
+                                                    val elapsed = ch.uptimeMillis - t0
+                                                    hugOverlay = HugOverlayState(
+                                                        avatarCenter = avatarScreenCenter(target),
+                                                        avatarRadius = avatarRingRadius(target),
+                                                        fingerPos = lastPos,
+                                                        progress = (elapsed / 10_000f).coerceIn(0f, 1f),
+                                                        elapsedMs = elapsed,
+                                                    )
+                                                }
                                             }
                                         } else if (activeTool == Tool.MOVE && settings.pinchZoom && viewScale != 1f) {
                                             viewOffset += d
@@ -592,6 +823,7 @@ fun LiveCanvasScreen(
                             }
 
                             // ── became a multi-finger gesture: cancel the single-finger action ──
+                            if (hugging) { hugging = false; hugOverlay = null }
                             val centroid = Offset(pressed.map { it.position.x }.average().toFloat(), pressed.map { it.position.y }.average().toFloat())
                             if (!multi) {
                                 multi = true
@@ -671,12 +903,16 @@ fun LiveCanvasScreen(
                                         } else if (!draggingEl && g.first == ElType.STICKER && activeTool == Tool.MOVE &&
                                             sync.sharedStickers.getOrNull(g.second)?.let { StickerKinds.needsStatus(it.kind) && it.owner.isNotEmpty() } == true
                                         ) {
-                                            // Tap someone else's avatar → nudge them
-                                            val other = sync.sharedStickers[g.second]
-                                            val who = other.label.ifBlank { "them" }
-                                            if (LiveTracker.nudge(sync.roomId, other.owner)) {
-                                                haptic(Haptic.Confirm); Toast.makeText(context, "Nudged $who 👋", Toast.LENGTH_SHORT).show()
-                                            } else Toast.makeText(context, "You just nudged $who. Give it a moment", Toast.LENGTH_SHORT).show()
+                                            // Tap or hold someone else's avatar → touch or hug
+                                            showTouchHugHint = false
+                                            if (!hugSent) {
+                                                val other = sync.sharedStickers[g.second]
+                                                if (hugging && duration >= 800L) {
+                                                    sendHug(other, duration.toInt().coerceIn(800, 10_000), lastPos)
+                                                } else {
+                                                    sendTouch(other)
+                                                }
+                                            }
                                         } else if (!draggingEl && g.first == ElType.STICKER && activeTool == Tool.MOVE &&
                                             sync.sharedStickers.getOrNull(g.second)?.let { StickerKinds.isCountdown(it.kind) } == true
                                         ) {
@@ -712,7 +948,7 @@ fun LiveCanvasScreen(
                                 }
                             }
                         }
-                        draggingEl = false; overBin = false; pitMode = false
+                        draggingEl = false; overBin = false; pitMode = false; hugOverlay = null
                     }
                 }
         ) {
@@ -760,6 +996,57 @@ fun LiveCanvasScreen(
                 nc.drawRoundRect(0f, 0f, size.width, size.height, 40f, 40f, guidePaint)
             }
             nc.restore()
+        }
+
+        // Local touch / hug visual feedback (growing heart, hug ring, floating hearts burst)
+        if (hugOverlay != null || heartBursts.isNotEmpty()) {
+            Canvas(Modifier.fillMaxSize()) {
+                hugOverlay?.let { hug ->
+                    val ringStroke = 5.dp.toPx()
+                    drawCircle(
+                        color = Color(0xFFFF4D6D).copy(alpha = 0.22f),
+                        radius = hug.avatarRadius,
+                        center = hug.avatarCenter,
+                        style = Stroke(width = ringStroke),
+                    )
+                    drawArc(
+                        color = Color(0xFFFF4D6D),
+                        startAngle = -90f,
+                        sweepAngle = 360f * hug.progress,
+                        useCenter = false,
+                        topLeft = Offset(hug.avatarCenter.x - hug.avatarRadius, hug.avatarCenter.y - hug.avatarRadius),
+                        size = Size(hug.avatarRadius * 2f, hug.avatarRadius * 2f),
+                        style = Stroke(width = ringStroke, cap = StrokeCap.Round),
+                    )
+                    val baseScale = 0.6f + 0.8f * hug.progress
+                    val pulse = 1f + 0.08f * sin(hug.elapsedMs / 130f)
+                    val r = 24.dp.toPx() * baseScale * pulse
+                    drawCircle(
+                        color = Color(0xFFFF4D6D).copy(alpha = 0.24f),
+                        radius = r * 1.45f,
+                        center = hug.fingerPos,
+                    )
+                    buildComposeHeartPath(heartOverlayPath, hug.fingerPos.x, hug.fingerPos.y, r)
+                    drawPath(heartOverlayPath, Color(0xFFFF4D6D))
+                    drawPath(heartOverlayPath, Color(0xFF2A1840), style = Stroke(width = 2.5.dp.toPx()))
+                }
+                for (burst in heartBursts) {
+                    val elapsed = (burstClockMs - burst.startedAtMs).coerceAtLeast(0L)
+                    val t = (elapsed / 1_200f).coerceIn(0f, 1f)
+                    for (p in burst.particles) {
+                        val pt = ((t - p.delayFrac) / (1f - p.delayFrac)).coerceIn(0f, 1f)
+                        if (pt <= 0f || pt >= 1f) continue
+                        val x = burst.origin.x + p.dx * pt + sin(pt * 7.5f + p.swayPhase) * p.swayAmp
+                        val y = burst.origin.y - pt * p.speedY
+                        val alpha = (sin(pt * PI.toFloat()) * 1.35f).coerceIn(0f, 1f)
+                        val sc = (0.55f + 0.65f * pt).coerceAtMost(1.1f)
+                        rotate(p.rotDeg * (pt - 0.3f), pivot = Offset(x, y)) {
+                            buildComposeHeartPath(heartOverlayPath, x, y, p.radiusPx * sc)
+                            drawPath(heartOverlayPath, p.color.copy(alpha = alpha))
+                        }
+                    }
+                }
+            }
         }
         }
 
@@ -934,6 +1221,37 @@ fun LiveCanvasScreen(
                             Icon(Icons.Rounded.ZoomOutMap, null, tint = chromeFg, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("${(viewScale * 100).toInt()}%", color = chromeFg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                AnimatedVisibility(
+                    chrome && showTouchHugHint,
+                    enter = fadeIn() + slideInVertically { -it / 2 },
+                    exit = fadeOut() + slideOutVertically { -it / 2 },
+                ) {
+                    WithLiquidTransformVersion {
+                        Row(
+                            Modifier
+                                .padding(top = 6.dp, start = 16.dp, end = 16.dp)
+                                .liquidGlass(
+                                    shape = CircleShape,
+                                    cornerRadius = 100.dp,
+                                    strong = true,
+                                    bevel = 12.dp,
+                                    refraction = 17.dp,
+                                    aberration = 1.5.dp,
+                                    frost = true,
+                                )
+                                .clickable { haptic(Haptic.Tick); showTouchHugHint = false }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Tap their avatar to send a touch 💗 · Hold to hug 🤗",
+                                color = chromeFg,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
                         }
                     }
                 }

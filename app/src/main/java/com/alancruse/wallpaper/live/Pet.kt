@@ -176,11 +176,28 @@ object Pet {
 
     private fun unit(p: StickerElement, st: Stage) = p.size * p.scale / 100f * st.scale
 
-    /** Where the pet stands to eat from [f]: beside the bowl, facing it. */
+    // Geometry synced with StickerArt.drawPetPose / StickerArt.petBody and StickerArt.draw / StickerArt.foodBowl:
+    // - Both pet and bowl shift up by 0.35 * size * scale from their anchor (baseline pivot).
+    // - StickerArt.foodBowl: rim at y = -8, kibble at y = -12..-17, base at y = 10; target mouth at y = -14 (49 units above f.y).
+    // - StickerArt.drawPetPose: scales by u = size * scale / 100, then by (±k, k) around feet (0, 44).
+    // - StickerArt.petBody (EAT): head at hx = -14, hy = 16..18 (mid 17), mouth at (hx, hy + 11) ≈ (-14, 28).
+    private const val BASELINE_Y = 35f
+    private const val PET_FEET_Y = 44f
+    private const val EAT_MOUTH_X = 14f
+    private const val EAT_MOUTH_Y = 28f
+    private const val BOWL_FOOD_Y = 14f
+    private const val FACING_EPS = 0.01f
+
+    /** Where the pet stands to eat from [f]: beside the bowl, facing it with its mouth over the food. */
     private fun spot(p: StickerElement, f: StickerElement, fromX: Float, st: Stage): Pair<Float, Float> {
-        val dir = if (fromX <= f.x) -1f else 1f
+        val side = if (fromX <= f.x) -1f else 1f
+        val u = p.size * p.scale / 100f
+        val k = st.scale
         val fu = f.size * f.scale / 100f
-        return f.x + dir * (30f * fu + 30f * unit(p, st)) to f.y + 6f * fu
+        val toX = f.x + side * (EAT_MOUTH_X * k * u + FACING_EPS)
+        val mouthLocalY = (PET_FEET_Y - BASELINE_Y) + (EAT_MOUTH_Y - PET_FEET_Y) * k
+        val toY = (f.y - (BASELINE_Y + BOWL_FOOD_Y) * fu) - mouthLocalY * u
+        return toX to toY
     }
 
     /** Last result: the renderer asks several times per frame (pet, bowls, hit testing). */

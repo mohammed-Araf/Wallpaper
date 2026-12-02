@@ -155,4 +155,26 @@ class PetRulesTest {
         }
         assertTrue(travel(young) > 4 * travel(old))
     }
+
+    @Test fun eatsWithMouthAboveBowlInEveryStage() {
+        for (st in Pet.Stage.entries) {
+            val p = pet(noon - h, born = noon - (st.fromDay + 1L) * Pet.DAY).copy(size = 120f, scale = 1f)
+            for ((bowlX, expectFacing) in listOf(1500f to 1f, -500f to -1f)) {
+                val f = food(noon, x = bowlX).copy(size = 110f, scale = 1f)
+                val world = listOf(p, f)
+                val m = Pet.life(p, world, noon + h).meals.single()
+                val pose = Pet.pose(p, (m.arrive + m.end) / 2, world)
+                assertEquals(st, pose.stage)
+                assertEquals(Pet.Action.EAT, pose.action)
+                assertEquals(expectFacing, pose.facing, 0f)
+                val u = p.size * p.scale / 100f
+                val fu = f.size * f.scale / 100f
+                val k = st.scale
+                val mouthX = pose.x + pose.facing * 14f * k * u
+                val mouthY = pose.y - 35f * u + (44f + (28f - 44f) * k) * u
+                assertEquals(f.x, mouthX, 1f)
+                assertEquals(f.y - 49f * fu, mouthY, 1f)
+            }
+        }
+    }
 }

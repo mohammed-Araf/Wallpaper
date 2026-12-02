@@ -101,7 +101,7 @@ object LiveTracker {
             for (id in rooms - nudgeListeners.keys) {
                 val ref = db.child("canvas_sessions").child(id).child("nudges").child(me)
                 val l = object : ValueEventListener {
-                    override fun onDataChange(s: DataSnapshot) { onNudge(s) }
+                    override fun onDataChange(s: DataSnapshot) { onNudge(id, s) }
                     override fun onCancelled(e: DatabaseError) {}
                 }
                 ref.addValueEventListener(l); nudgeListeners[id] = ref to l
@@ -165,47 +165,108 @@ object LiveTracker {
         if (ghost != lastGhost) { lastGhost = ghost; flushStats(force = true) }
     }
 
-    // ═════════ Nudges ═════════
+    // ═════════ Nudges (Touch & Hug) ═════════
     //
-    // Tapping someone's Me sticker writes canvas_sessions/{room}/nudges/{their uid}.
-    // Their phone (app or live wallpaper running) shows a notification and makes my
-    // avatar wave on their screen. No server needed; delivery waits if their phone dozes.
+    // Tapping or holding someone's Me sticker writes canvas_sessions/{room}/nudges/{their uid}.
+    // Their phone (app or live wallpaper running) vibrates, shows a notification and makes my
+    // avatar react on their screen. No server needed; delivery waits if their phone dozes.
 
     private const val NUDGE_CHANNEL = "nudges"
     private val lastNudgeSent = HashMap<String, Long>()
 
-    /** Nudge [toUid] in [roomId]. Returns false if it was too soon after the last one. */
-    fun nudge(roomId: String, toUid: String): Boolean {
+    /** Send a touch or hug to [toUid] in [roomId]. Returns false if it was too soon after the last one. */
+    fun nudge(roomId: String, toUid: String, type: String = TouchHaptics.TYPE_TOUCH, ms: Int = 0): Boolean {
         val me = uid ?: return false
+        val normalizedType = if (type == TouchHaptics.TYPE_HUG) TouchHaptics.TYPE_HUG else TouchHaptics.TYPE_TOUCH
+        val normalizedMs = if (normalizedType == TouchHaptics.TYPE_HUG) {
+            ms.coerceIn(TouchHaptics.MIN_HUG_MS, TouchHaptics.MAX_HUG_MS)
+        } else {
+            0
+        }
+        val cooldown = if (normalizedType == TouchHaptics.TYPE_HUG) {
+            TouchHaptics.COOLDOWN_HUG_MS
+        } else {
+            TouchHaptics.COOLDOWN_TOUCH_MS
+        }
+        val key = "$toUid:$normalizedType"
         val now = System.currentTimeMillis()
-        if (now - (lastNudgeSent[toUid] ?: 0L) < 20_000L) return false
-        lastNudgeSent[toUid] = now
+        if (now - (lastNudgeSent[key] ?: 0L) < cooldown) return false
+        lastNudgeSent[key] = now
         db.child("canvas_sessions").child(roomId).child("nudges").child(toUid)
-            .setValue(mapOf("from" to me, "name" to name, "at" to ServerValue.TIMESTAMP))
+            .setValue(
+                mapOf(
+                    "from" to me,
+                    "name" to name,
+                    "at" to ServerValue.TIMESTAMP,
+                    "type" to normalizedType,
+                    "ms" to normalizedMs,
+                )
+            )
         return true
     }
 
-    private fun onNudge(s: DataSnapshot) {
+    private fun onNudge(roomId: String, s: DataSnapshot) {
         val from = s.child("from").getValue(String::class.java) ?: return
         val at = s.child("at").getValue(Long::class.java) ?: return
         val who = s.child("name").getValue(String::class.java)?.ifBlank { null } ?: "Someone"
+        val rawType = s.child("type").getValue(String::class.java)
+        val rawMs = s.child("ms").getValue(Long::class.java)
+        val parsed = TouchHaptics.parsePayload(rawType, rawMs)
         if (from == uid) return
         val seen = prefs.getLong("nudge_seen", 0L)
         if (at <= seen) return
         prefs.edit().putLong("nudge_seen", at).apply()
         // Old ones (phone was off for a while) still mark as seen, but don't ping.
         if (System.currentTimeMillis() - at > 15 * 60_000L) return
-        LiveBoard.putNudge(from, System.currentTimeMillis())
-        notifyNudge(who)
+        LiveBoard.putNudge(from, System.currentTimeMillis(), parsed.type, parsed.ms)
+        TouchHaptics.playIncoming(app, parsed.type, parsed.ms)
+        notifyNudge(roomId, from, who, parsed.type, parsed.ms)
     }
 
-    private fun notifyNudge(who: String) = notify(
-        NUDGE_CHANNEL, "Nudges", "When someone taps your avatar to nudge you",
-        "nudge:$who".hashCode(), "👋 $who nudged you", "Tap their avatar to nudge back",
-    )
+    private fun notifyNudge(roomId: String, from: String, who: String, type: String, ms: Int) {
+        val notifId = "nudge:$roomId:$from".hashCode()
+        val (title, text) = if (type == TouchHaptics.TYPE_HUG) {
+            val secs = ((ms + 500) / 1000).coerceIn(1, 10)
+            "🤗 $who sent you a $secs-second hug" to "Hold their avatar to hug back"
+        } else {
+            "💗 $who is thinking of you" to "Tap their avatar to send one back"
+        }
+        val replyIntent = android.content.Intent(app, NudgeReplyReceiver::class.java).apply {
+            action = NudgeReplyReceiver.ACTION_SEND_BACK
+            putExtra(NudgeReplyReceiver.EXTRA_ROOM_ID, roomId)
+            putExtra(NudgeReplyReceiver.EXTRA_TO_UID, from)
+            putExtra(NudgeReplyReceiver.EXTRA_NOTIF_ID, notifId)
+        }
+        val replyPi = android.app.PendingIntent.getBroadcast(
+            app,
+            "reply:$roomId:$from".hashCode(),
+            replyIntent,
+            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val replyAction = androidx.core.app.NotificationCompat.Action.Builder(
+            0, "Send one back 💗", replyPi
+        ).build()
+        notify(
+            NUDGE_CHANNEL,
+            "Touches & hugs",
+            "When someone sends you a touch or hug",
+            notifId,
+            title,
+            text,
+            replyAction,
+        )
+    }
 
     @SuppressLint("MissingPermission")
-    private fun notify(channel: String, channelName: String, desc: String, id: Int, title: String, text: String) {
+    private fun notify(
+        channel: String,
+        channelName: String,
+        desc: String,
+        id: Int,
+        title: String,
+        text: String,
+        action: androidx.core.app.NotificationCompat.Action? = null,
+    ) {
         if (Build.VERSION.SDK_INT >= 33 && !has(Manifest.permission.POST_NOTIFICATIONS)) return
         val nm = androidx.core.app.NotificationManagerCompat.from(app)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -221,7 +282,10 @@ object LiveTracker {
             .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
             .setCategory(androidx.core.app.NotificationCompat.CATEGORY_SOCIAL)
             .setAutoCancel(true)
-            .apply { if (pi != null) setContentIntent(pi) }
+            .apply {
+                if (pi != null) setContentIntent(pi)
+                if (action != null) addAction(action)
+            }
             .build()
         try { nm.notify(id, n) } catch (_: SecurityException) {}
     }

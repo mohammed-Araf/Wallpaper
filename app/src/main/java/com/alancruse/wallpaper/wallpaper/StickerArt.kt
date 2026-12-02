@@ -6,6 +6,7 @@ import com.alancruse.wallpaper.live.AvatarLook
 import com.alancruse.wallpaper.live.LiveSource
 import com.alancruse.wallpaper.live.Pet
 import com.alancruse.wallpaper.live.Status
+import com.alancruse.wallpaper.live.TouchHaptics
 import com.alancruse.wallpaper.live.LiveStats
 import com.alancruse.wallpaper.live.Presence
 import com.alancruse.wallpaper.live.haversineKm
@@ -1356,6 +1357,8 @@ object StickerArt {
         Status.BUSY -> "probably busy"
         Status.OUT -> "probably out"
         Status.GHOST -> "on a break"
+        TOUCH -> "thinking of you"
+        HUG -> "sent a hug"
         NUDGE -> "nudged you!"
         else -> "waiting for first update"
     }
@@ -1366,7 +1369,13 @@ object StickerArt {
         val dark = lk.dark == 1
         val now = System.currentTimeMillis()
         val nudged = src != null && st.owner.isNotEmpty() && now - src.nudgedAt(st.owner) < 60_000L
-        val status = if (nudged) NUDGE else Status.effective(stats, now)
+        val status = if (nudged) {
+            when (src!!.nudgeType(st.owner)) {
+                TOUCH -> TOUCH
+                HUG -> HUG
+                else -> NUDGE
+            }
+        } else Status.effective(stats, now)
         val w = 190f; val h = 150f
         shape.reset(); shape.addRoundRect(-w / 2, -h / 2, w / 2, h / 2, 34f, 34f, Path.Direction.CW)
         toon(c, shape, if (dark) 0xFF2E2A63.toInt() else 0xFFBFE6FF.toInt(), depth = 8f, stroke = 5f, gloss = false)
@@ -1381,13 +1390,15 @@ object StickerArt {
             Status.SLEEP -> sceneSleep(c, s, lk)
             Status.IDLE, Status.BUSY, Status.AWAY -> sceneAway(c, s, lk, dark)
             Status.GHOST -> sceneGhost(c, s, lk, dark)
+            TOUCH -> sceneTouch(c, s, lk, dark)
+            HUG -> sceneHug(c, s, lk, dark)
             NUDGE -> sceneNudge(c, s, lk, dark)
             else -> sceneHello(c, s, lk, dark)
         }
         // caption on the floor
         val sinceAt = Status.since(stats, now)
         val cap = caption(status)
-        val text = if (status.isEmpty() || status == NUDGE || sinceAt <= 0L) cap else "$cap · ${ago(now - sinceAt)}"
+        val text = if (status.isEmpty() || status == TOUCH || status == HUG || status == NUDGE || sinceAt <= 0L) cap else "$cap · ${ago(now - sinceAt)}"
         chunky(c, text, 0f, 66f, 14f, maxW = 170f)
         c.restore()
         line.strokeWidth = 5f; line.color = INK; line.pathEffect = null
@@ -1923,7 +1934,92 @@ object StickerArt {
         c.restore()
     }
 
+    private const val TOUCH = TouchHaptics.TYPE_TOUCH
+    private const val HUG = TouchHaptics.TYPE_HUG
     private const val NUDGE = "nudge"   // shown on my screen for a minute after they nudge me
+
+    /** They just sent a touch: holding a heart / blowing a kiss, floating hearts, "💗" bubble. */
+    private fun sceneTouch(c: Canvas, s: Float, lk: AvatarLook, dark: Boolean) {
+        room(c, s, dark)
+        val bob = -abs(sin(s * 3.5f)) * 4f
+        c.save(); c.translate(0f, bob)
+        stander(c, s * 1.4f, lk, -18f, legA = 4f, armA = 62f, eyes = Eyes.HAPPY, tilt = 5f + sin(s * 2.5f) * 3f)
+        val hPulse = 1f + 0.1f * sin(s * 5f)
+        c.save(); c.translate(10f, -2f); c.scale(hPulse, hPulse)
+        heartPath(shape, 11f, 0f, 0f)
+        toon(c, shape, 0xFFFF4D6D.toInt(), depth = 2.5f, stroke = 3f, gloss = true, shadow = false)
+        c.restore()
+        c.restore()
+        // heart-beat arcs radiating out
+        for (i in 0..1) {
+            val ph = (s * 1.1f + i * 0.5f) % 1f
+            line.color = 0xFFFF6B9A.toInt(); line.strokeWidth = 2.5f; line.alpha = ((1f - ph) * 255).toInt()
+            val r = 13f + ph * 10f; val hx = 10f; val hy = -2f + bob
+            c.drawArc(hx - r, hy - r, hx + r, hy + r, 295f, 65f, false, line)
+            c.drawArc(hx - r, hy - r, hx + r, hy + r, 155f, 50f, false, line)
+            line.alpha = 255; line.color = INK
+        }
+        // "💗" speech bubble
+        c.save(); c.translate(46f, -36f); c.rotate(sin(s * 4f) * 5f)
+        shape.reset(); shape.addRoundRect(-20f, -13f, 20f, 13f, 12f, 12f, Path.Direction.CW)
+        shape.moveTo(-10f, 11f); shape.lineTo(-18f, 22f); shape.lineTo(-2f, 12f); shape.close()
+        toon(c, shape, 0xFFFFF0F5.toInt(), depth = 2.5f, stroke = 3f, gloss = false, shadow = false)
+        heartPath(aux, 7.5f, 0f, -0.5f)
+        fill.color = 0xFFFF4D6D.toInt(); c.drawPath(aux, fill)
+        line.color = INK; line.strokeWidth = 2f; c.drawPath(aux, line)
+        c.restore()
+        // floating hearts rising up
+        val heartCols = intArrayOf(0xFFFF4D6D.toInt(), 0xFFFF758F.toInt(), 0xFFFF8FA3.toInt())
+        for (i in 0..3) {
+            val ph = (s * 0.55f + i / 4f) % 1f
+            val hx = -48f + i * 28f + sin(ph * 6f + i) * 5f
+            val hy = 10f - ph * 64f
+            val a = (sin(ph * PI.toFloat()) * 255).toInt()
+            heartPath(aux, 4.5f + (i % 2) * 1.4f, hx, hy)
+            fill.color = heartCols[i % heartCols.size]; fill.alpha = a; c.drawPath(aux, fill)
+            line.color = INK; line.alpha = a; line.strokeWidth = 1.4f; c.drawPath(aux, line)
+        }
+        fill.alpha = 255; line.alpha = 255; line.color = INK
+    }
+
+    /** They just sent a hug: arms wrapped around a big heart, eyes closed happy, gentle squeeze/sway. */
+    private fun sceneHug(c: Canvas, s: Float, lk: AvatarLook, dark: Boolean) {
+        room(c, s, dark)
+        val outfit = AvatarLook.OUTFITS[lk.outfit]; val skin = AvatarLook.SKINS[lk.skin]
+        val sway = sin(s * 2.6f) * 3.5f
+        val squeeze = 1f + 0.06f * sin(s * 5.2f)
+        val hx = -8f; val hy = 14f; val sx = -7f; val sy = -8f
+
+        // legs
+        limb(c, hx - 5f, hy, hx - 7f, 43f, 8f, shade(PANTS, 0.75f)); shoe(c, hx - 6f, 44f)
+        limb(c, hx + 4f, hy, hx + 5f, 43f, 8.5f, PANTS); shoe(c, hx + 6f, 44f)
+        // back arm reaching behind the big heart
+        limb3(c, sx - 2f, sy + 3f, sx + 12f, sy + 6f, sx + 22f, sy + 13f, 5.5f, shade(outfit, 0.75f))
+        // torso + head with happy closed eyes
+        limb(c, hx, hy - 2f, sx, sy, 19f, outfit)
+        head(c, -6f, sy - 18f, lk, s, Eyes.HAPPY, lookX = 2f, tilt = 7f + sway * 0.7f)
+        // big heart being hugged
+        c.save(); c.translate(16f, 4f); c.scale(squeeze, 1f / squeeze)
+        heartPath(shape, 23f, 0f, 0f)
+        toon(c, shape, 0xFFFF4D6D.toInt(), depth = 4f, stroke = 4f, gloss = true, shadow = false)
+        c.restore()
+        // front arm wrapped across the heart
+        limb3(c, sx + 1f, sy + 4f, sx + 14f, sy + 14f, 22f, 9f, 6f, outfit)
+        dot(c, 22f, 9f, 3.3f, skin)
+        // small hearts & sparkles drifting up
+        val heartCols = intArrayOf(0xFFFF4D6D.toInt(), 0xFFFF758F.toInt(), 0xFFFF8FA3.toInt())
+        for (i in 0..4) {
+            val ph = (s * 0.48f + i / 5f) % 1f
+            val px = -52f + i * 26f + sin(ph * 5f + i) * 4f
+            val py = 8f - ph * 60f
+            val a = (sin(ph * PI.toFloat()) * 255).toInt()
+            heartPath(aux, 3.8f + (i % 2) * 1.2f, px, py)
+            fill.color = heartCols[i % heartCols.size]; fill.alpha = a; c.drawPath(aux, fill)
+            line.color = INK; line.alpha = a; line.strokeWidth = 1.2f; c.drawPath(aux, line)
+        }
+        sparkle(c, 42f, -24f, 3.5f + sin(s * 4f) * 1f, 0xFFFFF3B0.toInt())
+        fill.alpha = 255; line.alpha = 255; line.color = INK
+    }
 
     /** They just nudged me: jumping, waving, with a big "hey!" bubble. */
     private fun sceneNudge(c: Canvas, s: Float, lk: AvatarLook, dark: Boolean) {
