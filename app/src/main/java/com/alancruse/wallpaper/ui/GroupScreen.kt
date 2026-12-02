@@ -57,8 +57,7 @@ fun GroupScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        AmbientBackground()
+    LiquidScreen {
         Column(Modifier.fillMaxSize().imePadding()) {
             GlassTopBar("Groups", onBack)
             Column(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -81,7 +80,7 @@ fun GroupScreen(
                         )
                     } else {
                         Column(
-                            Modifier.fillMaxWidth().glass(RoundedCornerShape(28.dp)).padding(18.dp),
+                            Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(28.dp), 28.dp).padding(18.dp),
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
                             QrCode(QrPayload.group(cr.second), size = 180.dp)

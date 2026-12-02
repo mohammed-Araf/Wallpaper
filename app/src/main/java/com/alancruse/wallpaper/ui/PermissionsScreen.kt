@@ -10,7 +10,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
@@ -33,20 +32,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.alancruse.wallpaper.live.LiveTracker
 import com.alancruse.wallpaper.live.LiveTrackerService
+import com.alancruse.wallpaper.settings.AccentOption
+import com.alancruse.wallpaper.settings.LocalAppSettings
 import com.alancruse.wallpaper.ui.components.*
 import com.alancruse.wallpaper.ui.theme.*
 import com.google.firebase.auth.FirebaseAuth
@@ -361,8 +359,7 @@ fun PermissionsScreen(onDone: () -> Unit, onBack: (() -> Unit)? = null) {
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        AmbientBackground()
+    LiquidScreen {
         Column(Modifier.fillMaxSize().navigationBarsPadding()) {
             GlassTopBar(null, onBack)
             Column(
@@ -443,29 +440,13 @@ private fun PermissionRedirectDialog(
     onDismiss: () -> Unit,
 ) {
     val c = LocalWallpaperColors.current
+    val isMono = LocalAppSettings.current.accent == AccentOption.MONO
+    val iconTint = if (isMono && (tint == Tints.Purple || tint == Tints.Indigo)) Tints.Gray else tint
     val pop = remember { Animatable(0.85f) }
     LaunchedEffect(Unit) { pop.animateTo(1f, Motion.bouncy()) }
-    val panelTint = if (c.isDark) Color(0xF0382416) else Color(0xF5FFF6EA)
-    val blurPx = with(LocalDensity.current) { 24.dp.roundToPx() }
 
     Dialog(onDismissRequest = onDismiss) {
-        val view = LocalView.current
-        SideEffect {
-            val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
-            val blurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                view.context.getSystemService(WindowManager::class.java)?.isCrossWindowBlurEnabled == true
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (blurEnabled) window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                else window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            }
-            val lp = window.attributes
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                lp.blurBehindRadius = if (blurEnabled) blurPx else 0
-            }
-            lp.dimAmount = if (blurEnabled) 0.55f else 0.7f
-            window.attributes = lp
-        }
+        ConfigureGlassDialogWindow()
         Column(
             Modifier
                 .fillMaxWidth()
@@ -474,7 +455,7 @@ private fun PermissionRedirectDialog(
                     scaleY = pop.value
                     alpha = ((pop.value - 0.85f) / 0.15f).coerceIn(0f, 1f)
                 }
-                .glass(RoundedCornerShape(30.dp), tint = panelTint)
+                .liquidGlass(RoundedCornerShape(30.dp), 30.dp)
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -482,10 +463,10 @@ private fun PermissionRedirectDialog(
                 Modifier
                     .size(56.dp)
                     .clip(RoundedCornerShape(18.dp))
-                    .background(tint.copy(alpha = 0.15f)),
+                    .background(iconTint.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, null, tint = tint, modifier = Modifier.size(28.dp))
+                Icon(icon, null, tint = iconTint, modifier = Modifier.size(28.dp))
             }
             Spacer(Modifier.height(16.dp))
             Text(title, color = c.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
@@ -500,17 +481,13 @@ private fun PermissionRedirectDialog(
             )
             if (onConfirmAutoStart != null) {
                 Spacer(Modifier.height(10.dp))
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(c.textPrimary.copy(alpha = 0.08f))
-                        .clickable(onClick = onConfirmAutoStart),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("I've turned it on", color = c.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                }
+                AccentButton(
+                    onClick = onConfirmAutoStart,
+                    modifier = Modifier.fillMaxWidth(),
+                    text = "I've turned it on",
+                    height = 48.dp,
+                    secondary = true,
+                )
             }
             Spacer(Modifier.height(6.dp))
             Box(

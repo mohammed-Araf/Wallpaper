@@ -472,10 +472,11 @@ fun LiveCanvasScreen(
 
     Box(Modifier.fillMaxSize().background(bgColor).onGloballyPositioned { screenW = it.size.width.toFloat(); screenH = it.size.height.toFloat() }) {
 
-        // ═════════ Drawing surface (blur source for the glass chrome) ═════════
-        Canvas(
-            Modifier.fillMaxSize().haze(hazeState).liquidBackdrop(liquidBackdrop).background(bgColor)
-                .pointerInput(sync, readOnly) {
+        // ═════════ Drawing surface (backdrop source for the glass chrome) ═════════
+        Box(Modifier.fillMaxSize().liquidBackdrop(liquidBackdrop)) {
+            Canvas(
+                Modifier.fillMaxSize().haze(hazeState).background(bgColor)
+                    .pointerInput(sync, readOnly) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val activeTool = tool
@@ -743,6 +744,7 @@ fun LiveCanvasScreen(
             }
             nc.restore()
         }
+        }
 
         // ═════════ Inline text editor ═════════
         editing?.let { e ->
@@ -872,22 +874,37 @@ fun LiveCanvasScreen(
                 }
 
                 AnimatedVisibility(chrome && !draggingEl && editing == null && plateEdit == null, enter = fadeIn() + slideInVertically { it }, exit = fadeOut() + slideOutVertically { it }) {
-                    Row(
-                        Modifier.liquidGlass(CircleShape, 100.dp, strong = true).padding(5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        @Composable
-                        fun ToolBtn(t: Tool, icon: ImageVector, desc: String) = BareIconButton(icon, {
+                    val tools = listOf(Tool.MOVE, Tool.PEN, Tool.ERASER, Tool.TEXT)
+                    LiquidGlassBar(
+                        items = listOf(
+                            LiquidBarItem(Icons.Rounded.PanTool, contentDescription = "Move"),
+                            LiquidBarItem(Icons.Rounded.Brush, contentDescription = "Draw"),
+                            LiquidBarItem(Icons.Rounded.AutoFixNormal, contentDescription = "Erase"),
+                            LiquidBarItem(Icons.Rounded.Title, contentDescription = "Text"),
+                            LiquidBarItem(Icons.Rounded.AddReaction, contentDescription = "Sticker", selectable = false) {
+                                if (editing != null) commitText()
+                                showStickers = true
+                            },
+                            LiquidBarItem(Icons.Rounded.AddPhotoAlternate, contentDescription = "Image", selectable = false) {
+                                if (editing != null) commitText()
+                                imagePicker.launch("image/*")
+                            },
+                        ),
+                        selected = tools.indexOf(tool),
+                        onSelect = { idx ->
+                            val t = tools[idx]
                             if (editing != null) commitText()
-                            if (tool == t) trayOpen = !trayOpen && t != Tool.MOVE else { tool = t; trayOpen = false }
-                        }, active = tool == t, size = 48.dp, contentDescription = desc)
-                        ToolBtn(Tool.MOVE, Icons.Rounded.PanTool, "Move")
-                        ToolBtn(Tool.PEN, Icons.Rounded.Brush, "Draw")
-                        ToolBtn(Tool.ERASER, Icons.Rounded.AutoFixNormal, "Erase")
-                        ToolBtn(Tool.TEXT, Icons.Rounded.Title, "Text")
-                        BareIconButton(Icons.Rounded.AddReaction, { if (editing != null) commitText(); showStickers = true }, size = 48.dp, contentDescription = "Sticker")
-                        BareIconButton(Icons.Rounded.AddPhotoAlternate, { if (editing != null) commitText(); imagePicker.launch("image/*") }, size = 48.dp, contentDescription = "Image")
-                    }
+                            if (tool == t) trayOpen = !trayOpen && t != Tool.MOVE
+                            else { tool = t; trayOpen = false }
+                        },
+                        shape = CircleShape,
+                        cornerRadius = 100.dp,
+                        strong = true,
+                        itemSize = 48.dp,
+                        innerPadding = 5.dp,
+                        itemSpacing = 2.dp,
+                        iconSize = 23.dp,
+                    )
                 }
             }
 

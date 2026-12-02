@@ -71,160 +71,187 @@ fun SettingsScreen(
     var confirmSignOut by remember { mutableStateOf(false) }
     var legal by remember { mutableStateOf<String?>(null) }
 
-    Box(Modifier.fillMaxSize()) {
-        Box(if (inPanel) Modifier.fillMaxSize() else Modifier.fillMaxSize().haze(haze)) {
-            if (!inPanel) AmbientBackground()
-            Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                    .statusBarsPadding().padding(top = 70.dp).padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 32.dp)
-            ) {
-                // Account
-                Row(
-                    Modifier.fillMaxWidth().enterAnim(0).glass(RoundedCornerShape(26.dp)).padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
+    @Composable
+    fun SettingsContent(showBg: Boolean) {
+        Box(Modifier.fillMaxSize()) {
+            Box(if (!showBg) Modifier.fillMaxSize() else Modifier.fillMaxSize().haze(haze)) {
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                        .statusBarsPadding().padding(top = 70.dp).padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 32.dp)
                 ) {
-                    Box(Modifier.size(56.dp).clip(CircleShape).background(c.accent), contentAlignment = Alignment.Center) {
-                        Text((currentUser.displayName?.firstOrNull() ?: 'U').uppercase(), color = c.onAccent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    // Account
+                    Row(
+                        Modifier.fillMaxWidth().enterAnim(0).liquidGlass(RoundedCornerShape(26.dp), 26.dp).padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.size(56.dp).clip(CircleShape).background(c.accent), contentAlignment = Alignment.Center) {
+                            Text((currentUser.displayName?.firstOrNull() ?: 'U').uppercase(), color = c.onAccent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(currentUser.displayName ?: "You", color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(currentUser.email ?: "", color = c.textMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        GlassIconButton(Icons.AutoMirrored.Rounded.Logout, { confirmSignOut = true }, size = 42.dp, tint = ErrorRed, danger = true, contentDescription = "Sign out")
                     }
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(currentUser.displayName ?: "You", color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(currentUser.email ?: "", color = c.textMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    BareIconButton(Icons.AutoMirrored.Rounded.Logout, { confirmSignOut = true }, tint = ErrorRed, contentDescription = "Sign out")
-                }
 
-                // Appearance
-                SectionLabel("Appearance")
-                GlassGroup(Modifier.enterAnim(1)) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        val modes = listOf(
-                            ThemeMode.SYSTEM to (Icons.Rounded.BrightnessAuto to "Auto"),
-                            ThemeMode.LIGHT to (Icons.Rounded.LightMode to "Light"),
-                            ThemeMode.DARK to (Icons.Rounded.DarkMode to "Dark"),
-                            ThemeMode.OLED to (Icons.Rounded.Contrast to "OLED"),
+                    // Appearance
+                    SectionLabel("Appearance")
+                    GlassGroup(Modifier.enterAnim(1)) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            val modes = listOf(
+                                ThemeMode.SYSTEM to (Icons.Rounded.BrightnessAuto to "Auto"),
+                                ThemeMode.LIGHT to (Icons.Rounded.LightMode to "Light"),
+                                ThemeMode.DARK to (Icons.Rounded.DarkMode to "Dark"),
+                                ThemeMode.OLED to (Icons.Rounded.Contrast to "OLED"),
+                            )
+                            GlassSegmented(modes.map { it.second.first to it.second.second }, modes.indexOfFirst { it.first == s.themeMode }, onSelect = { s.themeMode = modes[it].first })
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                AccentOption.entries.forEach { a ->
+                                    val sel = a == s.accent
+                                    val sw by androidx.compose.animation.core.animateFloatAsState(if (sel) 1.12f else 1f, Motion.bouncy(), label = "sw")
+                                    Box(
+                                        Modifier.size(38.dp).graphicsLayer { scaleX = sw; scaleY = sw }.clip(CircleShape).background(a.color)
+                                            .border(
+                                                if (sel) 3.dp else if (a == AccentOption.MONO) 1.dp else 0.dp,
+                                                if (sel) c.textPrimary else c.glassBorder,
+                                                CircleShape
+                                            )
+                                            .clickable { s.accent = a },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            sel,
+                                            enter = androidx.compose.animation.scaleIn(Motion.bouncy()) + androidx.compose.animation.fadeIn(),
+                                            exit = androidx.compose.animation.scaleOut() + androidx.compose.animation.fadeOut()
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Check,
+                                                null,
+                                                tint = if (a == AccentOption.MONO) Color.Black else Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        SettingRow(Icons.Rounded.BlurOn, Tints.Teal, "Glass blur", trailing = { GlassSwitch(s.glassBlur) { s.glassBlur = it } })
+                        SettingRow(Icons.Rounded.Animation, Tints.Purple, "Ambient motion", trailing = { GlassSwitch(s.ambientMotion) { s.ambientMotion = it } })
+                    }
+
+                    // Canvas
+                    SectionLabel("Canvas")
+                    GlassGroup(Modifier.enterAnim(2)) {
+                        SettingRow(Icons.Rounded.Gesture, Tints.Blue, "Smooth strokes", trailing = { GlassSwitch(s.smoothStrokes) { s.smoothStrokes = it } })
+                        SettingRow(Icons.Rounded.Category, Tints.Pink, "Hold to perfect shapes", trailing = { GlassSwitch(s.shapeSnap) { s.shapeSnap = it } })
+                        SettingRow(Icons.Rounded.Vibration, Tints.Orange, "Haptics", trailing = { GlassSwitch(s.haptics) { s.haptics = it } })
+                        SettingRow(Icons.Rounded.StayCurrentPortrait, Tints.Green, "Keep screen on", trailing = { GlassSwitch(s.keepScreenOn) { s.keepScreenOn = it } })
+                    }
+
+                    // Gestures
+                    SectionLabel("Gestures")
+                    GlassGroup(Modifier.enterAnim(3)) {
+                        SettingRow(Icons.Rounded.Pinch, Tints.Indigo, "Pinch to zoom", trailing = { GlassSwitch(s.pinchZoom) { s.pinchZoom = it } })
+                        SettingRow(Icons.Rounded.TouchApp, Tints.Blue, "2-finger tap · Undo", trailing = { GlassSwitch(s.twoFingerUndo) { s.twoFingerUndo = it } })
+                        SettingRow(Icons.Rounded.TouchApp, Tints.Teal, "3-finger tap · Redo", trailing = { GlassSwitch(s.threeFingerRedo) { s.threeFingerRedo = it } })
+                        SettingRow(Icons.Rounded.SwipeVertical, Tints.Purple, "3-finger swipe · Focus", trailing = { GlassSwitch(s.threeFingerFocus) { s.threeFingerFocus = it } })
+                    }
+
+                    // Wallpaper
+                    SectionLabel("Wallpaper")
+                    GlassGroup(Modifier.enterAnim(4)) {
+                        SettingRow(Icons.Rounded.Schedule, Tints.Teal, "Schedule", onSchedule)
+                    }
+
+                    // Partner
+                    SectionLabel("Partner")
+                    GlassGroup(Modifier.enterAnim(5)) {
+                        if (isPaired) SettingRow(Icons.Rounded.LinkOff, Tints.Pink, "Unpair", { confirmUnpair = true }, titleColor = ErrorRed)
+                        else SettingRow(Icons.Rounded.Favorite, Tints.Pink, "Pair with partner", onPair)
+                    }
+
+                    // System
+                    SectionLabel("System")
+                    GlassGroup(Modifier.enterAnim(6)) {
+                        SettingRow(Icons.Rounded.Notifications, Tints.Red, "Permissions", onClick = onPermissions)
+                        val updateStatus = UpdateManager.status
+                        val updateSubtitle = when (updateStatus) {
+                            is UpdateStatus.Checking -> "Checking… · v${com.alancruse.wallpaper.BuildConfig.VERSION_NAME}"
+                            is UpdateStatus.Downloading -> "Downloading ${updateStatus.release.versionName}…"
+                            is UpdateStatus.Installing -> "Installing ${updateStatus.release.versionName}…"
+                            is UpdateStatus.Ready -> "Update ${updateStatus.release.versionName} ready · Tap to install"
+                            is UpdateStatus.UpToDate -> "Up to date · v${com.alancruse.wallpaper.BuildConfig.VERSION_NAME}"
+                            is UpdateStatus.Failed -> "${updateStatus.message} · v${com.alancruse.wallpaper.BuildConfig.VERSION_NAME}"
+                            UpdateStatus.Idle -> "v${com.alancruse.wallpaper.BuildConfig.VERSION_NAME}"
+                        }
+                        SettingRow(
+                            icon = Icons.Rounded.SystemUpdate,
+                            color = Tints.Blue,
+                            title = "Check for updates",
+                            subtitle = updateSubtitle,
+                            onClick = {
+                                when (updateStatus) {
+                                    is UpdateStatus.Ready -> UpdateManager.installReadyIfAvailable(context)
+                                    is UpdateStatus.Checking, is UpdateStatus.Downloading, is UpdateStatus.Installing -> Unit
+                                    else -> scope.launch { UpdateManager.manualCheckAndInstall(context) }
+                                }
+                            },
                         )
-                        GlassSegmented(modes.map { it.second.first to it.second.second }, modes.indexOfFirst { it.first == s.themeMode }, onSelect = { s.themeMode = modes[it].first })
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            AccentOption.entries.forEach { a ->
-                                val sel = a == s.accent
-                                val sw by androidx.compose.animation.core.animateFloatAsState(if (sel) 1.12f else 1f, Motion.bouncy(), label = "sw")
-                                Box(
-                                    Modifier.size(38.dp).graphicsLayer { scaleX = sw; scaleY = sw }.clip(CircleShape).background(a.color)
-                                        .border(if (sel) 3.dp else 0.dp, c.textPrimary, CircleShape)
-                                        .clickable { s.accent = a },
-                                    contentAlignment = Alignment.Center
-                                ) { androidx.compose.animation.AnimatedVisibility(sel, enter = androidx.compose.animation.scaleIn(Motion.bouncy()) + androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.scaleOut() + androidx.compose.animation.fadeOut()) { Icon(Icons.Rounded.Check, null, tint = if (a == AccentOption.MONO) c.background else androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(18.dp)) } }
+                        var cleared by remember { mutableStateOf(false) }
+                        SettingRow(Icons.Rounded.CleaningServices, Tints.Gray, "Clear previews", onClick = {
+                            CanvasRenderer.thumbFile(context, "x").parentFile?.listFiles()?.forEach { it.delete() }
+                            cleared = true
+                        }, trailing = {
+                            Crossfade(cleared, label = "cl") { done ->
+                                if (done) Icon(Icons.Rounded.CheckCircle, null, tint = SuccessGreen)
+                                else Icon(Icons.Rounded.ChevronRight, null, tint = c.textMuted)
                             }
-                        }
+                        })
+                        SettingRow(Icons.Rounded.PrivacyTip, Tints.Blue, "Privacy", onClick = { legal = "privacy" })
+                        SettingRow(Icons.Rounded.Gavel, Tints.Gray, "Terms", onClick = { legal = "terms" })
                     }
-                    SettingRow(Icons.Rounded.BlurOn, Tints.Teal, "Glass blur", trailing = { GlassSwitch(s.glassBlur) { s.glassBlur = it } })
-                    SettingRow(Icons.Rounded.Animation, Tints.Purple, "Ambient motion", trailing = { GlassSwitch(s.ambientMotion) { s.ambientMotion = it } })
-                }
 
-                // Canvas
-                SectionLabel("Canvas")
-                GlassGroup(Modifier.enterAnim(2)) {
-                    SettingRow(Icons.Rounded.Gesture, Tints.Blue, "Smooth strokes", trailing = { GlassSwitch(s.smoothStrokes) { s.smoothStrokes = it } })
-                    SettingRow(Icons.Rounded.Category, Tints.Pink, "Hold to perfect shapes", trailing = { GlassSwitch(s.shapeSnap) { s.shapeSnap = it } })
-                    SettingRow(Icons.Rounded.Vibration, Tints.Orange, "Haptics", trailing = { GlassSwitch(s.haptics) { s.haptics = it } })
-                    SettingRow(Icons.Rounded.StayCurrentPortrait, Tints.Green, "Keep screen on", trailing = { GlassSwitch(s.keepScreenOn) { s.keepScreenOn = it } })
-                }
-
-                // Gestures
-                SectionLabel("Gestures")
-                GlassGroup(Modifier.enterAnim(3)) {
-                    SettingRow(Icons.Rounded.Pinch, Tints.Indigo, "Pinch to zoom", trailing = { GlassSwitch(s.pinchZoom) { s.pinchZoom = it } })
-                    SettingRow(Icons.Rounded.TouchApp, Tints.Blue, "2-finger tap · Undo", trailing = { GlassSwitch(s.twoFingerUndo) { s.twoFingerUndo = it } })
-                    SettingRow(Icons.Rounded.TouchApp, Tints.Teal, "3-finger tap · Redo", trailing = { GlassSwitch(s.threeFingerRedo) { s.threeFingerRedo = it } })
-                    SettingRow(Icons.Rounded.SwipeVertical, Tints.Purple, "3-finger swipe · Focus", trailing = { GlassSwitch(s.threeFingerFocus) { s.threeFingerFocus = it } })
-                }
-
-                // Wallpaper
-                SectionLabel("Wallpaper")
-                GlassGroup(Modifier.enterAnim(4)) {
-                    SettingRow(Icons.Rounded.Schedule, Tints.Teal, "Schedule", onSchedule)
-                }
-
-                // Partner
-                SectionLabel("Partner")
-                GlassGroup(Modifier.enterAnim(5)) {
-                    if (isPaired) SettingRow(Icons.Rounded.LinkOff, Tints.Pink, "Unpair", { confirmUnpair = true }, titleColor = ErrorRed)
-                    else SettingRow(Icons.Rounded.Favorite, Tints.Pink, "Pair with partner", onPair)
-                }
-
-                // System
-                SectionLabel("System")
-                GlassGroup(Modifier.enterAnim(6)) {
-                    SettingRow(Icons.Rounded.Notifications, Tints.Red, "Permissions", onClick = onPermissions)
-                    val updateStatus = UpdateManager.status
-                    val updateSubtitle = when (updateStatus) {
-                        is UpdateStatus.Checking -> "Checking… · v${com.alancruse.wallpaper.BuildConfig.VERSION_NAME}"
-                        is UpdateStatus.Downloading -> "Downloading ${updateStatus.release.versionName}…"
-                        is UpdateStatus.Installing -> "Installing ${updateStatus.release.versionName}…"
-                        is UpdateStatus.Ready -> "Update ${updateStatus.release.versionName} ready · Tap to install"
-                        is UpdateStatus.UpToDate -> "Up to date · v${com.alancruse.wallpaper.BuildConfig.VERSION_NAME}"
-                        is UpdateStatus.Failed -> "${updateStatus.message} · v${com.alancruse.wallpaper.BuildConfig.VERSION_NAME}"
-                        UpdateStatus.Idle -> "v${com.alancruse.wallpaper.BuildConfig.VERSION_NAME}"
-                    }
-                    SettingRow(
-                        icon = Icons.Rounded.SystemUpdate,
-                        color = Tints.Blue,
-                        title = "Check for updates",
-                        subtitle = updateSubtitle,
-                        onClick = {
-                            when (updateStatus) {
-                                is UpdateStatus.Ready -> UpdateManager.installReadyIfAvailable(context)
-                                is UpdateStatus.Checking, is UpdateStatus.Downloading, is UpdateStatus.Installing -> Unit
-                                else -> scope.launch { UpdateManager.manualCheckAndInstall(context) }
-                            }
-                        },
-                    )
-                    var cleared by remember { mutableStateOf(false) }
-                    SettingRow(Icons.Rounded.CleaningServices, Tints.Gray, "Clear previews", onClick = {
-                        CanvasRenderer.thumbFile(context, "x").parentFile?.listFiles()?.forEach { it.delete() }
-                        cleared = true
-                    }, trailing = {
-                        Crossfade(cleared, label = "cl") { done ->
-                            if (done) Icon(Icons.Rounded.CheckCircle, null, tint = SuccessGreen)
-                            else Icon(Icons.Rounded.ChevronRight, null, tint = c.textMuted)
-                        }
-                    })
-                    SettingRow(Icons.Rounded.PrivacyTip, Tints.Blue, "Privacy", onClick = { legal = "privacy" })
-                    SettingRow(Icons.Rounded.Gavel, Tints.Gray, "Terms", onClick = { legal = "terms" })
-                }
-
-                Text(
-                    "WallPaper ${com.alancruse.wallpaper.BuildConfig.VERSION_NAME}", color = c.textMuted, fontSize = 12.sp,
-                    modifier = Modifier.fillMaxWidth().padding(top = 24.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                )
-            }
-        }
-
-        @Composable
-        fun SettingsChrome() {
-            Box(
-                if (inPanel) Modifier.fillMaxWidth()
-                else Modifier.fillMaxWidth().glass(RoundedCornerShape(0.dp), strong = true)
-            ) {
-                GlassTopBar("Settings", onBack, liquid = inPanel)
-            }
-            GlassSheet(legal != null, { legal = null }) {
-                Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
                     Text(
-                        if (legal == "privacy") PRIVACY_POLICY_TEXT else TERMS_AND_CONDITIONS_TEXT,
-                        color = c.textSecondary, fontSize = 14.sp, lineHeight = 20.sp
+                        "WallPaper ${com.alancruse.wallpaper.BuildConfig.VERSION_NAME}", color = c.textMuted, fontSize = 12.sp,
+                        modifier = Modifier.fillMaxWidth().padding(top = 24.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                 }
             }
-        }
 
-        if (inPanel) {
-            SettingsChrome()
-        } else {
-            CompositionLocalProvider(LocalHazeState provides haze) {
-                SettingsChrome()
+            @Composable
+            fun SettingsChrome() {
+                Box(
+                    if (inPanel) Modifier.fillMaxWidth()
+                    else Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(0.dp), 0.dp, strong = true)
+                ) {
+                    GlassTopBar("Settings", onBack, liquid = true)
+                }
+                GlassSheet(legal != null, { legal = null }) {
+                    Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
+                        Text(
+                            if (legal == "privacy") PRIVACY_POLICY_TEXT else TERMS_AND_CONDITIONS_TEXT,
+                            color = c.textSecondary, fontSize = 14.sp, lineHeight = 20.sp
+                        )
+                    }
+                }
             }
+
+            if (inPanel) {
+                SettingsChrome()
+            } else {
+                CompositionLocalProvider(LocalHazeState provides haze) {
+                    SettingsChrome()
+                }
+            }
+        }
+    }
+
+    if (inPanel) {
+        SettingsContent(showBg = false)
+    } else {
+        LiquidScreen {
+            SettingsContent(showBg = true)
         }
     }
 
@@ -278,7 +305,7 @@ fun SettingsSlideOverPanel(
         val progress = (1f - (offsetX.value / panelWidthPx)).coerceIn(0f, 1f)
         Box(
             Modifier.fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.25f * progress))
+                .background(Color.Black.copy(alpha = 0.10f * progress))
                 .clickable(remember { MutableInteractionSource() }, null, onClick = onDismiss)
         )
 

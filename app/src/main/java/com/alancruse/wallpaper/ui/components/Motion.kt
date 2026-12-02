@@ -87,5 +87,10 @@ fun animatedColors(target: WallpaperColors): WallpaperColors {
         scrim = a(target.scrim, "sc"),
         accent = a(target.accent, "ac"),
         onAccent = a(target.onAccent, "oa"),
+        glassFallback = a(target.glassFallback, "gfb"),
+        glassShadow = a(target.glassShadow, "gsh"),
+        glassSpecular = a(target.glassSpecular, "gsp"),
+        tilePillTint = a(target.tilePillTint, "tpt"),
+        tilePillText = a(target.tilePillText, "tpx"),
     )
 }

@@ -2,6 +2,7 @@ package com.alancruse.wallpaper.ui.components
 
 import android.os.Build
 import android.view.HapticFeedbackConstants
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -37,18 +38,29 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
+import com.alancruse.wallpaper.settings.AccentOption
 import com.alancruse.wallpaper.settings.LocalAppSettings
 import com.alancruse.wallpaper.ui.theme.*
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeChild
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 /** Backdrop that glass panels on the current screen blur. Null = no live blur. */
 val LocalHazeState = staticCompositionLocalOf<HazeState?> { null }
@@ -72,8 +84,12 @@ object Haptic {
 
 // ═════════════════════ Glass modifier ═════════════════════
 
-internal fun Modifier.glassShadowAndClip(shape: Shape, strong: Boolean, isDark: Boolean): Modifier {
-    val shadowColor = if (isDark) Color(0xFF1A0D05) else Color(0x99382416)
+internal fun Modifier.glassShadowAndClip(
+    shape: Shape,
+    strong: Boolean,
+    isDark: Boolean,
+    shadowColor: Color = if (isDark) Color(0xFF1A0D05) else Color(0x99382416),
+): Modifier {
     return this
         .shadow(
             elevation = if (strong) 12.dp else 8.dp,
@@ -103,8 +119,8 @@ internal fun Modifier.glassRim(shape: Shape, c: WallpaperColors): Modifier = thi
     )
 
 /**
- * Liquid-glass surface: soft outer shadow, live backdrop blur (API 31+, when a HazeState is provided),
- * warm translucent tint, a subtle sheen and a gradient cream rim hairline edge.
+ * Glass surface fallback: soft outer shadow, live backdrop blur (API 31+, when a HazeState is provided),
+ * translucent theme tint, light darkening layer, subtle sheen and gradient rim hairline edge.
  */
 fun Modifier.glass(shape: Shape, strong: Boolean = false, tint: Color? = null): Modifier = composed {
     val c = LocalWallpaperColors.current
@@ -112,8 +128,8 @@ fun Modifier.glass(shape: Shape, strong: Boolean = false, tint: Color? = null): 
     val haze = LocalHazeState.current
     val fill = tint ?: if (strong) c.glassFillStrong else c.glassFill
     val useBlur = haze != null && settings.glassBlur && Build.VERSION.SDK_INT >= 31
-    val fallbackFill = if (c.isDark) Color(0xEB382416) else Color(0xF0FFF6EA)
-    val base = this.glassShadowAndClip(shape, strong, c.isDark)
+    val fallbackFill = c.glassFallback
+    val base = this.glassShadowAndClip(shape, strong, c.isDark, c.glassShadow)
     val blurred = if (useBlur) base.hazeChild(
         state = haze!!,
         style = HazeStyle(
@@ -124,14 +140,41 @@ fun Modifier.glass(shape: Shape, strong: Boolean = false, tint: Color? = null): 
             fallbackTint = HazeTint(fallbackFill),
         )
     ) else base.background(
-        // No live blur: near-opaque warm fill so text stays legible
         when {
-            tint != null -> if (strong || haze != null) tint.copy(alpha = 0.92f) else tint
-            strong || haze != null -> fallbackFill
+            tint != null -> tint
+            strong && haze != null -> fallbackFill
             else -> fill
         }
     )
-    blurred.glassRim(shape, c)
+    blurred
+        .background(Color.Black.copy(alpha = 0.08f))
+        .glassRim(shape, c)
+}
+
+/** Configures a Compose [Dialog] window with cross-window blur-behind (API 31+) and a light 10% dim. */
+@Composable
+fun ConfigureGlassDialogWindow() {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val settings = LocalAppSettings.current
+    val blurPx = with(density) { 24.dp.roundToPx() }
+    SideEffect {
+        val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+        val blurEnabled = settings.glassBlur &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            view.context.getSystemService(WindowManager::class.java)?.isCrossWindowBlurEnabled == true
+        window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (blurEnabled) window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        }
+        val lp = window.attributes
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            lp.blurBehindRadius = if (blurEnabled) blurPx else 0
+        }
+        lp.dimAmount = 0.10f
+        window.attributes = lp
+    }
 }
 
 // ═════════════════════ Background ═════════════════════
@@ -169,6 +212,11 @@ fun Modifier.pressScale(source: MutableInteractionSource, pressed: Float = 0.92f
     return this.scale(s)
 }
 
+private fun glassForegroundFor(tintColor: Color, c: WallpaperColors, isMono: Boolean): Color {
+    val lum = 0.2126f * tintColor.red + 0.7152f * tintColor.green + 0.0722f * tintColor.blue
+    return if (!c.isDark && (isMono || lum > 0.72f)) Color.Black else Color.White
+}
+
 @Composable
 fun GlassIconButton(
     icon: ImageVector,
@@ -180,31 +228,49 @@ fun GlassIconButton(
     tint: Color? = null,
     strong: Boolean = false,
     contentDescription: String? = null,
-    liquid: Boolean = false,
+    liquid: Boolean = true,
+    danger: Boolean = false,
 ) {
     val src = remember { MutableInteractionSource() }
     val haptic = rememberHaptics()
     val c = LocalWallpaperColors.current
-    val bg by animateColorAsState(if (active) c.accent else Color.Transparent, tween(180), label = "bg")
+    val settings = LocalAppSettings.current
+    val isMono = settings.accent == AccentOption.MONO
+    val defaultTint = (if (strong) c.glassFillStrong else c.glassFill).let {
+        it.copy(alpha = if (strong) (if (c.isDark) 0.42f else 0.45f) else (if (c.isDark) 0.28f else 0.34f))
+    }
+    val targetGlassTint = when {
+        danger -> ErrorRed.copy(alpha = 0.30f)
+        active -> if (isMono) Color.White.copy(alpha = 0.25f) else c.accent.copy(alpha = 0.35f)
+        else -> defaultTint
+    }
+    val glassTint by animateColorAsState(targetGlassTint, tween(180), label = "bg")
+    val resolvedTint = if (active || danger) glassTint else null
+    val dangerFg = if (c.isDark) Color(0xFFFF7A72) else Color(0xFFD70015)
     val fg by animateColorAsState(
-        when { active -> c.onAccent; else -> tint ?: c.textPrimary }, tween(180), label = "fg"
+        when {
+            danger -> tint ?: dangerFg
+            active -> glassForegroundFor(c.accent, c, isMono)
+            else -> tint ?: c.textPrimary
+        },
+        tween(180),
+        label = "fg",
     )
     Box(
         modifier
             .pressScale(src)
             .size(size)
             .then(
-                if (liquid) Modifier.liquidGlass(CircleShape, size / 2, strong = strong)
-                else Modifier.glass(CircleShape, strong)
+                if (liquid) Modifier.liquidGlass(CircleShape, size / 2, strong = strong, tint = resolvedTint)
+                else Modifier.glass(CircleShape, strong, tint = resolvedTint)
             )
-            .background(bg, CircleShape)
             .alpha(if (enabled) 1f else 0.35f)
             .clickable(src, null, enabled = enabled) { haptic(Haptic.Tick); onClick() },
         contentAlignment = Alignment.Center
     ) { Icon(icon, contentDescription, tint = fg, modifier = Modifier.size(size * 0.46f)) }
 }
 
-/** Plain icon (no glass) for use inside a glass container. */
+/** Plain icon (no outer glass) for use inside a glass container. */
 @Composable
 fun BareIconButton(
     icon: ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier,
@@ -214,11 +280,20 @@ fun BareIconButton(
     val src = remember { MutableInteractionSource() }
     val haptic = rememberHaptics()
     val c = LocalWallpaperColors.current
-    val bg by animateColorAsState(if (active) c.accent else Color.Transparent, tween(180), label = "bg")
-    val fg by animateColorAsState(if (active) c.onAccent else tint ?: c.textPrimary, tween(180), label = "fg")
+    val settings = LocalAppSettings.current
+    val isMono = settings.accent == AccentOption.MONO
+    val activeBg = if (isMono) Color.White.copy(alpha = 0.25f) else c.accent.copy(alpha = 0.35f)
+    val bg by animateColorAsState(if (active) activeBg else Color.Transparent, tween(180), label = "bg")
+    val fg by animateColorAsState(
+        if (active) glassForegroundFor(c.accent, c, isMono) else tint ?: c.textPrimary,
+        tween(180),
+        label = "fg",
+    )
     val pop by animateFloatAsState(if (active) 1f else 0.96f, Motion.bouncy(), label = "pop")
     Box(
-        modifier.pressScale(src).scale(pop).size(size).clip(CircleShape).background(bg)
+        modifier.pressScale(src).scale(pop).size(size).clip(CircleShape)
+            .background(bg)
+            .then(if (active) Modifier.border(0.75.dp, c.glassBorder, CircleShape) else Modifier)
             .alpha(if (enabled) 1f else 0.3f)
             .clickable(src, null, enabled = enabled) { haptic(Haptic.Tick); onClick() },
         contentAlignment = Alignment.Center
@@ -236,25 +311,43 @@ fun AccentButton(
     color: Color? = null,
     height: Dp = 54.dp,
     clickableWhenDisabled: Boolean = false,
+    danger: Boolean = false,
+    secondary: Boolean = false,
 ) {
     val src = remember { MutableInteractionSource() }
     val haptic = rememberHaptics()
     val c = LocalWallpaperColors.current
-    val bg = color ?: c.accent
-    val fg = if (color != null) Color.White else c.onAccent
+    val settings = LocalAppSettings.current
+    val isMono = settings.accent == AccentOption.MONO
+    val isSecondary = secondary || (color != null && color.alpha < 0.2f)
+    val baseColor = color ?: c.accent
+    val glassTint: Color? = when {
+        danger -> ErrorRed.copy(alpha = 0.30f)
+        !enabled || isSecondary -> null
+        else -> baseColor.copy(alpha = 0.35f)
+    }
+    val dangerFg = if (c.isDark) Color(0xFFFF7A72) else Color(0xFFD70015)
+    val fg = when {
+        danger -> dangerFg
+        !enabled -> c.textMuted
+        isSecondary -> c.textPrimary
+        else -> glassForegroundFor(baseColor, c, color == null && isMono)
+    }
+    val shape = RoundedCornerShape(height / 2)
     Box(
-        modifier.pressScale(src, 0.96f).height(height).clip(RoundedCornerShape(height / 2))
-            .background(if (enabled) bg else c.elevatedSurface)
-            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.Transparent)))
+        modifier
+            .pressScale(src, 0.96f)
+            .height(height)
+            .liquidGlass(shape, height / 2, tint = glassTint)
+            .alpha(if (enabled || danger || isSecondary) 1f else 0.65f)
             .clickable(src, null, enabled = (enabled || clickableWhenDisabled) && !loading) { haptic(Haptic.Confirm); onClick() }
             .padding(horizontal = 22.dp),
         contentAlignment = Alignment.Center
     ) {
         if (loading) CircularProgressIndicator(Modifier.size(22.dp), color = fg, strokeWidth = 2.5.dp)
         else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val tc = if (enabled) fg else c.textMuted
-            if (icon != null) Icon(icon, null, tint = tc, modifier = Modifier.size(20.dp))
-            if (text != null) Text(text, color = tc, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size(20.dp))
+            if (text != null) Text(text, color = fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -274,7 +367,7 @@ fun GlassTextField(
 ) {
     val c = LocalWallpaperColors.current
     Row(
-        modifier.fillMaxWidth().height(58.dp).glass(RoundedCornerShape(20.dp)).padding(start = 18.dp, end = 6.dp),
+        modifier.fillMaxWidth().height(58.dp).liquidGlass(RoundedCornerShape(20.dp), 20.dp).padding(start = 18.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (leadingIcon != null) {
@@ -295,40 +388,188 @@ fun GlassTextField(
     }
 }
 
-// ═════════════════════ Segmented / Switch ═════════════════════
+// ═════════════════════ Segmented / Bar / Switch ═════════════════════
 
+data class LiquidBarItem(
+    val icon: ImageVector,
+    val label: String? = null,
+    val contentDescription: String? = label,
+    val selectable: Boolean = true,
+    val onClick: (() -> Unit)? = null,
+)
+
+/**
+ * Continuous liquid-glass capsule bar with white icons and a springing liquid-glass selection
+ * bubble that stretches horizontally while moving and refracts the icons it passes over.
+ */
 @Composable
-fun GlassSegmented(
-    options: List<Pair<ImageVector, String?>>,
+fun LiquidGlassBar(
+    items: List<LiquidBarItem>,
     selected: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    shape: Shape = CircleShape,
+    cornerRadius: Dp = 100.dp,
+    strong: Boolean = true,
+    equalWidth: Boolean = false,
+    itemSize: Dp = 48.dp,
+    height: Dp? = null,
+    innerPadding: Dp = 5.dp,
+    itemSpacing: Dp = 2.dp,
+    iconSize: Dp = if (equalWidth) 17.dp else 22.dp,
 ) {
     val c = LocalWallpaperColors.current
+    val settings = LocalAppSettings.current
+    val context = LocalContext.current
+    val density = LocalDensity.current
     val haptic = rememberHaptics()
-    BoxWithConstraints(
-        modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(14.dp))
-            .background(c.textPrimary.copy(alpha = 0.06f)).padding(3.dp)
+    val animatorEnabled = rememberAnimatorEnabled(context)
+    val isMono = settings.accent == AccentOption.MONO
+    val barBackdrop = rememberLiquidBackdropState()
+    val itemRects = remember(items.size) { mutableStateMapOf<Int, Pair<Float, Float>>() }
+    val sources = remember(items.size) { List(items.size) { MutableInteractionSource() } }
+
+    val bubbleCorner = if (shape == CircleShape) 100.dp else (cornerRadius - 3.dp).coerceAtLeast(8.dp)
+    val bubbleShape = if (shape == CircleShape) CircleShape else RoundedCornerShape(bubbleCorner)
+    val bubbleTint = if (isMono) Color.White.copy(alpha = 0.25f) else c.accent.copy(alpha = 0.35f)
+    val iconColor = if (c.isDark) Color.White else c.textPrimary
+    val selectedIconColor = glassForegroundFor(c.accent, c, isMono)
+
+    val xAnim = remember { Animatable(0f) }
+    val wAnim = remember { Animatable(0f) }
+    var initialized by remember { mutableStateOf(false) }
+    val targetRect = if (selected in items.indices) itemRects[selected] else null
+
+    LaunchedEffect(selected, targetRect, animatorEnabled) {
+        val rect = targetRect ?: return@LaunchedEffect
+        if (!initialized || !animatorEnabled) {
+            xAnim.snapTo(rect.first)
+            wAnim.snapTo(rect.second)
+            initialized = true
+        } else {
+            val spec = spring<Float>(dampingRatio = 0.6f, stiffness = 420f)
+            coroutineScope {
+                launch { xAnim.animateTo(rect.first, spec) }
+                launch { wAnim.animateTo(rect.second, spec) }
+            }
+        }
+    }
+
+    val stretch = if (animatorEnabled) {
+        1f + (abs(xAnim.velocity) / 2800f).coerceIn(0f, 0.22f)
+    } else {
+        1f
+    }
+    val settleAlpha = if (targetRect == null || !animatorEnabled) {
+        1f
+    } else {
+        val dist = abs(xAnim.value - targetRect.first)
+        val threshold = (targetRect.second * 0.35f).coerceAtLeast(12f)
+        (1f - (dist / threshold)).coerceIn(0f, 1f)
+    }
+
+    @Composable
+    fun BarItemContent(item: LiquidBarItem, fg: Color) {
+        Icon(item.icon, item.contentDescription, tint = fg, modifier = Modifier.size(iconSize))
+        if (item.label != null) {
+            Spacer(Modifier.width(5.dp))
+            Text(item.label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+    }
+
+    Box(
+        modifier
+            .then(if (equalWidth) Modifier.fillMaxWidth() else Modifier)
+            .then(if (height != null) Modifier.height(height) else Modifier)
+            .liquidGlass(shape, cornerRadius, strong = strong)
+            .padding(innerPadding)
     ) {
-        val n = options.size.coerceAtLeast(1)
-        val w = maxWidth / n
-        val x by animateDpAsState(w * selected.coerceAtLeast(0), Motion.bouncy(), label = "segx")
-        // Sliding pill
-        if (selected >= 0) Box(Modifier.offset(x = x).width(w).fillMaxHeight().clip(RoundedCornerShape(11.dp)).background(c.accent))
-        Row(Modifier.fillMaxSize()) {
-            options.forEachIndexed { i, (icon, label) ->
-                val sel = i == selected
-                val src = remember { MutableInteractionSource() }
-                val fg by animateColorAsState(if (sel) c.onAccent else c.textSecondary, tween(220), label = "segfg")
+        // Layer 1: icons recorded into barBackdrop so the moving bubble refracts them.
+        Row(
+            Modifier
+                .then(if (equalWidth) Modifier.fillMaxSize() else Modifier)
+                .liquidBackdrop(barBackdrop),
+            horizontalArrangement = Arrangement.spacedBy(itemSpacing),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEachIndexed { i, item ->
+                val itemMod = if (equalWidth) {
+                    Modifier.weight(1f).fillMaxHeight()
+                } else {
+                    Modifier.height(itemSize).widthIn(min = itemSize)
+                }
                 Row(
-                    Modifier.weight(1f).fillMaxHeight().pressScale(src, 0.9f).clip(RoundedCornerShape(11.dp))
-                        .clickable(src, null) { haptic(Haptic.Tick); onSelect(i) },
-                    horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
+                    itemMod
+                        .pressScale(sources[i], 0.9f)
+                        .onGloballyPositioned { coords ->
+                            itemRects[i] = coords.positionInParent().x to coords.size.width.toFloat()
+                        },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(icon, label, tint = fg, modifier = Modifier.size(17.dp))
-                    if (label != null) {
-                        Spacer(Modifier.width(5.dp))
-                        Text(label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    BarItemContent(item, iconColor)
+                }
+            }
+        }
+
+        // Layer 2: sliding liquid-glass selection bubble refracting barBackdrop.
+        if (selected in items.indices && wAnim.value > 0f) {
+            CompositionLocalProvider(LocalLiquidBackdrop provides barBackdrop) {
+                Box(Modifier.matchParentSize()) {
+                    Box(
+                        Modifier
+                            .offset { IntOffset(xAnim.value.roundToInt(), 0) }
+                            .width(with(density) { wAnim.value.toDp() })
+                            .then(if (height != null) Modifier.fillMaxHeight() else Modifier.height(itemSize))
+                            .graphicsLayer {
+                                scaleX = stretch
+                                scaleY = 1f - (stretch - 1f) * 0.25f
+                            }
+                            .liquidGlass(
+                                shape = bubbleShape,
+                                cornerRadius = bubbleCorner,
+                                strong = false,
+                                tint = bubbleTint,
+                                bevel = 10.dp,
+                                refraction = 14.dp,
+                                aberration = 1.5.dp,
+                                frost = false,
+                            )
+                    )
+                }
+            }
+        }
+
+        // Layer 3: touch targets + crisp selected item once bubble settles.
+        Row(
+            Modifier.then(if (equalWidth) Modifier.fillMaxSize() else Modifier),
+            horizontalArrangement = Arrangement.spacedBy(itemSpacing),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEachIndexed { i, item ->
+                val itemMod = if (equalWidth) {
+                    Modifier.weight(1f).fillMaxHeight()
+                } else {
+                    Modifier.height(itemSize).widthIn(min = itemSize)
+                }
+                Row(
+                    itemMod
+                        .pressScale(sources[i], 0.9f)
+                        .clip(bubbleShape)
+                        .clickable(sources[i], null) {
+                            haptic(Haptic.Tick)
+                            if (item.selectable) onSelect(i)
+                            item.onClick?.invoke()
+                        },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        Modifier.alpha(if (i == selected) settleAlpha else 0f),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BarItemContent(item, selectedIconColor)
                     }
                 }
             }
@@ -337,31 +578,119 @@ fun GlassSegmented(
 }
 
 @Composable
+fun GlassSegmented(
+    options: List<Pair<ImageVector, String?>>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LiquidGlassBar(
+        items = options.map { (icon, label) -> LiquidBarItem(icon = icon, label = label) },
+        selected = selected,
+        onSelect = onSelect,
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        cornerRadius = 14.dp,
+        strong = false,
+        equalWidth = true,
+        height = 44.dp,
+        innerPadding = 3.dp,
+        itemSpacing = 0.dp,
+        iconSize = 17.dp,
+    )
+}
+
+@Composable
 fun GlassSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     val c = LocalWallpaperColors.current
+    val context = LocalContext.current
+    val density = LocalDensity.current
     val haptic = rememberHaptics()
     val src = remember { MutableInteractionSource() }
-    val pressed by src.collectIsPressedAsState()
-    val thumbW by animateDpAsState(if (pressed) 33.dp else 27.dp, Motion.snappy(), label = "tw")
-    val x by animateDpAsState(if (checked) 47.dp - thumbW else 0.dp, Motion.bouncy(), label = "sw")
-    val track by animateColorAsState(if (checked) c.accent else c.textPrimary.copy(alpha = 0.14f), tween(220), label = "tr")
+    val animatorEnabled = rememberAnimatorEnabled(context)
+    val trackBackdrop = rememberLiquidBackdropState()
+
+    val anim = remember { Animatable(if (checked) 1f else 0f) }
+    LaunchedEffect(checked, animatorEnabled) {
+        val target = if (checked) 1f else 0f
+        if (!animatorEnabled) {
+            anim.snapTo(target)
+        } else {
+            anim.animateTo(target, spring(dampingRatio = 0.55f, stiffness = 500f))
+        }
+    }
+
+    val stretch = if (animatorEnabled) {
+        1f + (abs(anim.velocity) * 0.025f).coerceIn(0f, 0.16f)
+    } else {
+        1f
+    }
+    val plainTrackTint = c.glassFill.copy(alpha = if (c.isDark) 0.28f else 0.34f)
+    val trackTint by animateColorAsState(
+        if (checked) c.accent.copy(alpha = 0.45f) else plainTrackTint,
+        tween(220),
+        label = "tr",
+    )
+    val maxTravelPx = with(density) { 20.dp.toPx() }
+    val useLiquidKnob = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        LocalAppSettings.current.glassBlur &&
+        animatorEnabled
+
     Box(
-        Modifier.pressScale(src, 0.95f).size(51.dp, 31.dp).clip(CircleShape).background(track)
-            .clickable(src, null) { haptic(Haptic.Tick); onCheckedChange(!checked) }.padding(2.dp)
-    ) { Box(Modifier.offset(x = x).size(thumbW, 27.dp).clip(CircleShape).background(Color.White)) }
+        Modifier
+            .pressScale(src, 0.95f)
+            .size(51.dp, 31.dp)
+            .clickable(src, null) { haptic(Haptic.Tick); onCheckedChange(!checked) }
+    ) {
+        // Track capsule: refracts screen backdrop and records itself for the knob.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .liquidBackdrop(trackBackdrop)
+                .liquidGlass(CircleShape, 16.dp, tint = trackTint)
+        )
+        // Knob: liquid-glass droplet refracting the track.
+        CompositionLocalProvider(LocalLiquidBackdrop provides trackBackdrop) {
+            Box(
+                Modifier
+                    .padding(2.dp)
+                    .graphicsLayer {
+                        translationX = anim.value * maxTravelPx
+                        scaleX = stretch
+                        scaleY = 1f - (stretch - 1f) * 0.3f
+                    }
+                    .size(27.dp)
+                    .liquidGlass(
+                        shape = CircleShape,
+                        cornerRadius = 14.dp,
+                        bevel = 8.dp,
+                        refraction = 10.dp,
+                        aberration = 1.dp,
+                        frost = false,
+                        tint = Color.White.copy(alpha = if (useLiquidKnob) 0.46f else 0.88f),
+                    )
+                    .border(0.75.dp, Color.White.copy(alpha = 0.78f), CircleShape)
+            )
+        }
+    }
 }
 
 // ═════════════════════ Settings rows ═════════════════════
 
 @Composable
 fun GlassGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier.fillMaxWidth().glass(RoundedCornerShape(24.dp)).animateContentSize(Motion.gentle()).padding(vertical = 4.dp), content = content)
+    Column(
+        modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(24.dp), 24.dp).animateContentSize(Motion.gentle()).padding(vertical = 4.dp),
+        content = content,
+    )
 }
 
 @Composable
 fun IconBadge(icon: ImageVector, color: Color, size: Dp = 32.dp) {
+    val isMono = LocalAppSettings.current.accent == AccentOption.MONO
+    val resolved = if (isMono && (color == Tints.Purple || color == Tints.Indigo)) Tints.Gray else color
     Box(
-        Modifier.size(size).clip(RoundedCornerShape(size * 0.3f)).background(color),
+        Modifier.size(size).clip(RoundedCornerShape(size * 0.3f)).background(resolved),
         contentAlignment = Alignment.Center
     ) { Icon(icon, null, tint = Color.White, modifier = Modifier.size(size * 0.58f)) }
 }
@@ -415,7 +744,7 @@ fun GlassTopBar(
     title: String?,
     onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
-    liquid: Boolean = false,
+    liquid: Boolean = true,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
@@ -448,7 +777,7 @@ fun GlassSheet(
     val fade by animateFloatAsState(if (faded) 0f else 1f, tween(180), label = "sheetFade")
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = fade }) {
         AnimatedVisibility(visible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
-            Box(Modifier.fillMaxSize().background(c.scrim).clickable(remember { MutableInteractionSource() }, null, onClick = onDismiss))
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.10f)).clickable(remember { MutableInteractionSource() }, null, onClick = onDismiss))
         }
         AnimatedVisibility(
             visible, modifier = Modifier.align(Alignment.BottomCenter),
@@ -479,9 +808,15 @@ fun SheetAction(
     val c = LocalWallpaperColors.current
     val haptic = rememberHaptics()
     val src = remember { MutableInteractionSource() }
+    val isDanger = color == ErrorRed || color == WarmRose
+    val bg = when {
+        isDanger -> (color ?: ErrorRed).copy(alpha = 0.22f)
+        active -> c.accent.copy(alpha = 0.22f)
+        else -> c.textPrimary.copy(alpha = 0.06f)
+    }
     Column(
         modifier.pressScale(src, 0.95f).clip(RoundedCornerShape(22.dp))
-            .background(if (active) c.accent.copy(alpha = 0.18f) else c.textPrimary.copy(alpha = 0.06f))
+            .background(bg)
             .clickable(src, null) { haptic(Haptic.Confirm); onClick() }
             .padding(vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally

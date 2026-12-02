@@ -21,6 +21,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.graphics.graphicsLayer
+import com.alancruse.wallpaper.ui.components.ConfigureGlassDialogWindow
+import com.alancruse.wallpaper.ui.components.Motion
+import com.alancruse.wallpaper.ui.components.liquidGlass
 import com.alancruse.wallpaper.ui.theme.*
 import kotlinx.coroutines.delay
 
@@ -42,11 +45,17 @@ fun TimedConfirmDialog(
         if (remaining <= 0) 1f else (waitSeconds - remaining).toFloat() / waitSeconds, tween(900), label = "p"
     )
     val pop = remember { androidx.compose.animation.core.Animatable(0.85f) }
-    LaunchedEffect(Unit) { pop.animateTo(1f, com.alancruse.wallpaper.ui.components.Motion.bouncy()) }
+    LaunchedEffect(Unit) { pop.animateTo(1f, Motion.bouncy()) }
+    val dangerText = if (accentColor == ErrorRed || accentColor == WarmRose) {
+        if (c.isDark) Color(0xFFFF7A72) else Color(0xFFD70015)
+    } else {
+        Color.White
+    }
     Dialog(onDismissRequest = onDismiss) {
+        ConfigureGlassDialogWindow()
         Column(
             Modifier.fillMaxWidth().graphicsLayer { scaleX = pop.value; scaleY = pop.value; alpha = ((pop.value - 0.85f) / 0.15f).coerceIn(0f, 1f) }
-                .clip(RoundedCornerShape(30.dp)).background(c.cardSurface).padding(24.dp),
+                .liquidGlass(RoundedCornerShape(30.dp), 30.dp).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(Modifier.size(56.dp).clip(RoundedCornerShape(18.dp)).background(accentColor.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
@@ -60,14 +69,17 @@ fun TimedConfirmDialog(
             }
             Spacer(Modifier.height(22.dp))
             Box(
-                Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(26.dp)).background(accentColor.copy(alpha = 0.15f))
+                Modifier.fillMaxWidth().height(52.dp)
+                    .liquidGlass(RoundedCornerShape(26.dp), 26.dp, tint = accentColor.copy(alpha = 0.30f))
                     .clickable(enabled = remaining <= 0) { onConfirm() },
                 contentAlignment = Alignment.Center
             ) {
-                Box(Modifier.fillMaxHeight().fillMaxWidth(progress).align(Alignment.CenterStart).background(accentColor))
+                Box(Modifier.fillMaxHeight().fillMaxWidth(progress).align(Alignment.CenterStart).background(accentColor.copy(alpha = 0.25f)))
                 Text(
                     if (remaining > 0) "$confirmLabel · $remaining" else confirmLabel,
-                    color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp
+                    color = if (remaining > 0) dangerText.copy(alpha = 0.7f) else dangerText,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
                 )
             }
             Spacer(Modifier.height(8.dp))

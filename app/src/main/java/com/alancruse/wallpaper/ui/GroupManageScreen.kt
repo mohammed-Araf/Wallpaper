@@ -44,13 +44,12 @@ fun GroupManageScreen(currentUid: String, groupId: String, onBack: () -> Unit) {
     fun refresh() { gm.getGroupDetails(groupId) { i, m -> info = i; members = m; loading = false } }
     LaunchedEffect(groupId) { refresh() }
 
-    Box(Modifier.fillMaxSize()) {
-        AmbientBackground()
+    LiquidScreen {
         Column(Modifier.fillMaxSize()) {
             GlassTopBar(info?.name ?: "", onBack)
             info?.let { g ->
                 Column(
-                    Modifier.padding(horizontal = 16.dp).fillMaxWidth().glass(RoundedCornerShape(26.dp)).padding(14.dp),
+                    Modifier.padding(horizontal = 16.dp).fillMaxWidth().liquidGlass(RoundedCornerShape(26.dp), 26.dp).padding(14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -73,7 +72,7 @@ fun GroupManageScreen(currentUid: String, groupId: String, onBack: () -> Unit) {
                     val owner = m.uid == info?.ownerId
                     val me = m.uid == currentUid
                     val canManage = isOwner && !me && !owner
-                    Column(Modifier.fillMaxWidth().animateItem().enterAnim(idx).glass(RoundedCornerShape(22.dp)).clickable(enabled = canManage) { expanded = if (expanded == m.uid) null else m.uid }.padding(12.dp)) {
+                    Column(Modifier.fillMaxWidth().animateItem().enterAnim(idx).liquidGlass(RoundedCornerShape(22.dp), 22.dp).clickable(enabled = canManage) { expanded = if (expanded == m.uid) null else m.uid }.padding(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(42.dp).clip(CircleShape).background(if (owner) c.accent else c.textPrimary.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
                                 Text(m.name.firstOrNull()?.uppercase() ?: "?", color = if (owner) c.onAccent else c.textPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)

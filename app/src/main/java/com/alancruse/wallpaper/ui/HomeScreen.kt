@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alancruse.wallpaper.settings.AccentOption
 import com.alancruse.wallpaper.settings.LocalAppSettings
 import com.alancruse.wallpaper.ui.components.*
 import com.alancruse.wallpaper.ui.theme.*
@@ -135,16 +136,27 @@ fun HomeScreen(
             }
 
             // Floating dock
-            Row(
-                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 18.dp)
-                    .enterAnim(2, rise = 60f).liquidGlass(CircleShape, 100.dp, strong = true).padding(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                BareIconButton(Icons.Rounded.Add, { showAdd = true }, size = 52.dp, contentDescription = "Add")
-                BareIconButton(Icons.Rounded.Schedule, onSchedule, size = 52.dp, contentDescription = "Schedule")
-                BareIconButton(Icons.Rounded.Settings, onSettings, size = 52.dp, contentDescription = "Settings")
-            }
+            LiquidGlassBar(
+                items = listOf(
+                    LiquidBarItem(Icons.Rounded.Add, contentDescription = "Add", selectable = false) { showAdd = true },
+                    LiquidBarItem(Icons.Rounded.Schedule, contentDescription = "Schedule", selectable = false, onClick = onSchedule),
+                    LiquidBarItem(Icons.Rounded.Settings, contentDescription = "Settings", selectable = false, onClick = onSettings),
+                ),
+                selected = -1,
+                onSelect = {},
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 18.dp)
+                    .enterAnim(2, rise = 60f),
+                shape = CircleShape,
+                cornerRadius = 100.dp,
+                strong = true,
+                itemSize = 52.dp,
+                innerPadding = 6.dp,
+                itemSpacing = 4.dp,
+                iconSize = 24.dp,
+            )
 
             // Canvas actions
             GlassSheet(actionsFor != null, { actionsFor = null }) {
@@ -232,8 +244,8 @@ private fun CanvasTile(
     } else {
         Modifier
     }
-    val pillText = Color(0xFFFAF4EC)
-    val pillTint = Color(0xFF382416).copy(alpha = if (c.isDark) 0.38f else 0.48f)
+    val pillText = c.tilePillText
+    val pillTint = c.tilePillTint
 
     Box(
         Modifier.fillMaxWidth().aspectRatio(0.62f).pressScale(src, 0.96f)
@@ -297,14 +309,15 @@ private fun Badge(icon: androidx.compose.ui.graphics.vector.ImageVector) {
 @Composable
 private fun EmptyState(isPaired: Boolean, onPair: () -> Unit, onGroups: () -> Unit) {
     val c = LocalWallpaperColors.current
+    val isMono = LocalAppSettings.current.accent == AccentOption.MONO
     Column(Modifier.fillMaxWidth().padding(top = 60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(96.dp).glass(RoundedCornerShape(32.dp)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(96.dp).liquidGlass(RoundedCornerShape(32.dp), 32.dp), contentAlignment = Alignment.Center) {
             Icon(Icons.Rounded.Draw, null, tint = c.accent, modifier = Modifier.size(44.dp))
         }
         Spacer(Modifier.height(28.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (!isPaired) AccentButton(onPair, icon = Icons.Rounded.Favorite, text = "Partner")
-            AccentButton(onGroups, icon = Icons.Rounded.GroupAdd, text = "Group", color = if (isPaired) null else Tints.Indigo)
+            AccentButton(onGroups, icon = Icons.Rounded.GroupAdd, text = "Group", color = if (isPaired || isMono) null else Tints.Indigo)
         }
     }
 }

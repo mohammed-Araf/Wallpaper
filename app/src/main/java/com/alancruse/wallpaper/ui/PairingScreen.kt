@@ -5,6 +5,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -82,8 +83,7 @@ fun PairingScreen(
     }
     val pulse by rememberInfiniteTransition(label = "p").animateFloat(0.35f, 1f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "a")
 
-    Box(Modifier.fillMaxSize()) {
-        AmbientBackground()
+    LiquidScreen {
         Column(Modifier.fillMaxSize().imePadding()) {
             GlassTopBar(null, onBack) {
                 if (onDeveloperBypass != null) BareIconButton(Icons.Rounded.DeveloperMode, onDeveloperBypass, tint = c.accent, contentDescription = "Developer")
@@ -94,7 +94,7 @@ fun PairingScreen(
             ) {
                 // My code
                 Column(
-                    Modifier.fillMaxWidth().enterAnim(0).glass(RoundedCornerShape(30.dp)).padding(20.dp),
+                    Modifier.fillMaxWidth().enterAnim(0).liquidGlass(RoundedCornerShape(30.dp), 30.dp).padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     AnimatedContent(pin, label = "pin") { p ->
@@ -133,7 +133,7 @@ fun PairingScreen(
 
                 if (onBack == null) {
                     Row(
-                        Modifier.glass(RoundedCornerShape(50)).padding(start = 18.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        Modifier.liquidGlass(CircleShape, 100.dp).padding(start = 18.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Rounded.Group, null, tint = c.textSecondary, modifier = Modifier.size(20.dp))

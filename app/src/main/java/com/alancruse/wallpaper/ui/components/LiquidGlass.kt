@@ -10,8 +10,12 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.annotation.RequiresApi
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -25,8 +29,11 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -79,6 +86,26 @@ fun rememberLiquidBackdropState(): LiquidBackdropState {
 }
 
 /**
+ * Wraps a screen with an isolated [backdropContent] layer recorded into [LocalLiquidBackdrop]
+ * and a sibling foreground [content] layer so floating glass surfaces refract the background
+ * without self-recording.
+ */
+@Composable
+fun LiquidScreen(
+    modifier: Modifier = Modifier,
+    backdropContent: @Composable BoxScope.() -> Unit = { AmbientBackground() },
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val backdrop = rememberLiquidBackdropState()
+    Box(modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().liquidBackdrop(backdrop), content = backdropContent)
+        CompositionLocalProvider(LocalLiquidBackdrop provides backdrop) {
+            Box(Modifier.fillMaxSize(), content = content)
+        }
+    }
+}
+
+/**
  * Records the decorated content into [backdrop] whenever it draws and tracks its root position
  * so floating [Modifier.liquidGlass] surfaces can sample and refract what is behind them.
  */
@@ -103,8 +130,8 @@ fun Modifier.liquidBackdrop(backdrop: LiquidBackdropState): Modifier = this
 
 /**
  * Snell's-law liquid-glass refraction lens over [LocalLiquidBackdrop] (API 33+ when enabled),
- * with chromatic aberration, cream rim specular highlight, subtle frost blur, saturation boost,
- * warm body tint, and existing rim border + shadow.
+ * with chromatic aberration, theme-driven rim specular highlight, light frost blur, modest
+ * saturation boost, darkening tint layers, and existing rim border + shadow.
  *
  * Falls back to [Modifier.glass] on API < 33, when no backdrop is provided, when glass blur is
  * disabled, or when system animator duration scale is 0.
@@ -137,6 +164,7 @@ fun Modifier.liquidGlass(
     val innerLayer = rememberGraphicsLayer()
     val shader = remember { LiquidGlassApi33.createShader() }
     val uniformCache = remember { LiquidUniformCache() }
+    val clipOutlinePath = remember { Path() }
     var myCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     val radiusPx = if (cornerRadius == Dp.Infinity || cornerRadius.value >= 10_000f) {
@@ -147,13 +175,19 @@ fun Modifier.liquidGlass(
     val bevelPx = with(density) { bevel.toPx() }.coerceAtLeast(0f)
     val scalePx = with(density) { refraction.toPx() }.coerceAtLeast(0f)
     val aberrationPx = with(density) { aberration.toPx() }.coerceAtLeast(0f)
+    val frostPx = with(density) { 3.dp.toPx() }.coerceAtLeast(1f)
+    val specR = c.glassSpecular.red
+    val specG = c.glassSpecular.green
+    val specB = c.glassSpecular.blue
 
     // Lower alpha than standard glass so the refracted backdrop remains clearly visible.
     val rawTint = tint ?: if (strong) c.glassFillStrong else c.glassFill
-    val bodyTint = if (tint != null) tint else rawTint.copy(alpha = if (c.isDark) 0.30f else 0.35f)
+    val bodyTint = tint ?: rawTint.copy(
+        alpha = if (strong) (if (c.isDark) 0.42f else 0.45f) else (if (c.isDark) 0.28f else 0.34f)
+    )
 
     this
-        .glassShadowAndClip(shape, strong, c.isDark)
+        .glassShadowAndClip(shape, strong, c.isDark, c.glassShadow)
         .onGloballyPositioned { myCoords = it }
         .drawWithContent {
             // Subscribe to backdrop redraws so moving/drawing content behind updates the refraction.
@@ -161,54 +195,68 @@ fun Modifier.liquidGlass(
 
             val w = size.width
             val h = size.height
-            if (w > 0f && h > 0f) {
-                val myPos = myCoords?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
-                val bgPos = backdrop.coordinates?.takeIf { it.isAttached }?.positionInRoot()
-                    ?: backdrop.positionInRoot
+            clipOutlinePath.reset()
+            clipOutlinePath.addOutline(shape.createOutline(size, layoutDirection, this))
 
-                val (tr, br, tl, bl) = if (shape is CornerBasedShape) {
-                    val sTl = shape.topStart.toPx(size, this).coerceAtLeast(0f)
-                    val sTr = shape.topEnd.toPx(size, this).coerceAtLeast(0f)
-                    val sBr = shape.bottomEnd.toPx(size, this).coerceAtLeast(0f)
-                    val sBl = shape.bottomStart.toPx(size, this).coerceAtLeast(0f)
-                    if (layoutDirection == LayoutDirection.Ltr) {
-                        floatArrayOf(sTr, sBr, sTl, sBl)
-                    } else {
-                        floatArrayOf(sTl, sBl, sTr, sBr)
-                    }
-                } else {
-                    floatArrayOf(radiusPx, radiusPx, radiusPx, radiusPx)
-                }
+            clipPath(clipOutlinePath) {
+                if (w > 0f && h > 0f) {
+                    val myPos = myCoords?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
+                    val bgPos = backdrop.coordinates?.takeIf { it.isAttached }?.positionInRoot()
+                        ?: backdrop.positionInRoot
 
-                if (uniformCache.needsUpdate(w, h, tr, br, tl, bl, bevelPx, scalePx, aberrationPx, frost) ||
-                    innerLayer.renderEffect == null
-                ) {
-                    innerLayer.renderEffect = LiquidGlassApi33.updateEffect(
-                        shader = shader,
-                        width = w,
-                        height = h,
-                        tr = tr,
-                        br = br,
-                        tl = tl,
-                        bl = bl,
-                        bevel = bevelPx,
-                        scale = scalePx,
-                        aberration = aberrationPx,
-                        frost = frost,
-                    ).asComposeRenderEffect()
-                }
-
-                if (backdrop.layer.size.width > 0 && backdrop.layer.size.height > 0) {
-                    innerLayer.record {
-                        translate(left = bgPos.x - myPos.x, top = bgPos.y - myPos.y) {
-                            drawLayer(backdrop.layer)
+                    val (tr, br, tl, bl) = if (shape is CornerBasedShape) {
+                        val sTl = shape.topStart.toPx(size, this).coerceAtLeast(0f)
+                        val sTr = shape.topEnd.toPx(size, this).coerceAtLeast(0f)
+                        val sBr = shape.bottomEnd.toPx(size, this).coerceAtLeast(0f)
+                        val sBl = shape.bottomStart.toPx(size, this).coerceAtLeast(0f)
+                        if (layoutDirection == LayoutDirection.Ltr) {
+                            floatArrayOf(sTr, sBr, sTl, sBl)
+                        } else {
+                            floatArrayOf(sTl, sBl, sTr, sBr)
                         }
+                    } else {
+                        floatArrayOf(radiusPx, radiusPx, radiusPx, radiusPx)
                     }
-                    drawLayer(innerLayer)
-                }
-            }
 
-            drawRect(bodyTint)
+                    if (uniformCache.needsUpdate(
+                            w, h, tr, br, tl, bl, bevelPx, scalePx, aberrationPx,
+                            frost, frostPx, specR, specG, specB
+                        ) || innerLayer.renderEffect == null
+                    ) {
+                        innerLayer.renderEffect = LiquidGlassApi33.updateEffect(
+                            shader = shader,
+                            width = w,
+                            height = h,
+                            tr = tr,
+                            br = br,
+                            tl = tl,
+                            bl = bl,
+                            bevel = bevelPx,
+                            scale = scalePx,
+                            aberration = aberrationPx,
+                            frost = frost,
+                            frostPx = frostPx,
+                            specR = specR,
+                            specG = specG,
+                            specB = specB,
+                        ).asComposeRenderEffect()
+                    }
+
+                    if (backdrop.layer.size.width > 0 && backdrop.layer.size.height > 0) {
+                        innerLayer.clip = true
+                        innerLayer.record {
+                            translate(left = bgPos.x - myPos.x, top = bgPos.y - myPos.y) {
+                                drawLayer(backdrop.layer)
+                            }
+                        }
+                        drawLayer(innerLayer)
+                    }
+                }
+
+                // Light black tint layer so all glass deepens rather than brightens.
+                drawRect(Color.Black.copy(alpha = 0.08f))
+                drawRect(bodyTint)
+            }
             drawContent()
         }
         .glassRim(shape, c)
@@ -225,6 +273,10 @@ private class LiquidUniformCache {
     private var scale = -1f
     private var aberration = -1f
     private var frost = false
+    private var frostPx = -1f
+    private var specR = -1f
+    private var specG = -1f
+    private var specB = -1f
     private var initialized = false
 
     fun needsUpdate(
@@ -238,6 +290,10 @@ private class LiquidUniformCache {
         scale: Float,
         aberration: Float,
         frost: Boolean,
+        frostPx: Float,
+        specR: Float,
+        specG: Float,
+        specB: Float,
     ): Boolean {
         if (initialized &&
             this.w == w &&
@@ -249,7 +305,11 @@ private class LiquidUniformCache {
             this.bevel == bevel &&
             this.scale == scale &&
             this.aberration == aberration &&
-            this.frost == frost
+            this.frost == frost &&
+            this.frostPx == frostPx &&
+            this.specR == specR &&
+            this.specG == specG &&
+            this.specB == specB
         ) {
             return false
         }
@@ -264,12 +324,16 @@ private class LiquidUniformCache {
         this.scale = scale
         this.aberration = aberration
         this.frost = frost
+        this.frostPx = frostPx
+        this.specR = specR
+        this.specG = specG
+        this.specB = specB
         return true
     }
 }
 
 @Composable
-private fun rememberAnimatorEnabled(context: Context): Boolean {
+internal fun rememberAnimatorEnabled(context: Context): Boolean {
     var enabled by remember(context) { mutableStateOf(readAnimatorEnabled(context)) }
     DisposableEffect(context) {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -321,6 +385,10 @@ private object LiquidGlassApi33 {
         scale: Float,
         aberration: Float,
         frost: Boolean,
+        frostPx: Float,
+        specR: Float,
+        specG: Float,
+        specB: Float,
     ): RenderEffect {
         shader.setFloatUniform("size", width, height)
         shader.setFloatUniform("origin", 0f, 0f)
@@ -328,11 +396,13 @@ private object LiquidGlassApi33 {
         shader.setFloatUniform("bevel", bevel)
         shader.setFloatUniform("scale", scale)
         shader.setFloatUniform("aberration", aberration)
-        shader.setFloatUniform("saturation", 1.85f)
+        shader.setFloatUniform("saturation", 1.22f)
+        shader.setFloatUniform("specColor", specR, specG, specB)
         val shaderEffect = RenderEffect.createRuntimeShaderEffect(shader, "content")
         return if (frost) {
-            val blurEffect = RenderEffect.createBlurEffect(1f, 1f, Shader.TileMode.CLAMP)
-            RenderEffect.createChainEffect(blurEffect, shaderEffect)
+            val blurEffect = RenderEffect.createBlurEffect(frostPx, frostPx, Shader.TileMode.CLAMP)
+            // Blur the backdrop first, then refract & clip cleanly inside the rounded box.
+            RenderEffect.createChainEffect(shaderEffect, blurEffect)
         } else {
             shaderEffect
         }
@@ -348,6 +418,7 @@ uniform float bevel;
 uniform float scale;
 uniform float aberration;
 uniform float saturation;
+uniform float3 specColor;
 
 float sdRoundedBox(float2 p, float2 halfSize, float4 r) {
     float2 rr = (p.x > 0.0) ? r.xy : r.zw;
@@ -418,11 +489,11 @@ half4 main(float2 fragCoord) {
     half3 lumaCoeff = half3(0.2126, 0.7152, 0.0722);
     half luma = dot(rgb, lumaCoeff);
     rgb = mix(half3(luma), rgb, half(saturation));
-    rgb *= half(1.02);
+    // Darken refracted backdrop by ~20% so glass always deepens, never brightens.
+    rgb *= half(0.80);
 
-    // Soft cream (#F5E6CC) specular rim highlight.
-    half3 cream = half3(0.9608, 0.9020, 0.8000);
-    rgb = clamp(rgb + cream * half(spec * 0.50), half3(0.0), half3(1.0));
+    // Theme-driven specular rim highlight.
+    rgb = clamp(rgb + half3(specColor) * half(spec * 0.40), half3(0.0), half3(1.0));
 
     return half4(rgb * alpha, alpha);
 }

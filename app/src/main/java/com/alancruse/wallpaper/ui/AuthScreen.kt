@@ -22,8 +22,7 @@ import com.alancruse.wallpaper.ui.theme.*
 fun AuthScreen(onSignInClick: () -> Unit) {
     val c = LocalWallpaperColors.current
     val breathe by rememberInfiniteTransition(label = "b").animateFloat(0.96f, 1.04f, infiniteRepeatable(tween(2800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "s")
-    Box(Modifier.fillMaxSize()) {
-        AmbientBackground()
+    LiquidScreen {
         Column(Modifier.fillMaxSize().padding(24.dp).navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.weight(1f))
             AppLogo(124.dp, Modifier.scale(breathe))

@@ -58,7 +58,8 @@ fun AutoSwitchDialog(
     }
 
     Dialog(onDismissRequest = { if (step == 0) saveAndClose() else step = 0 }) {
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(32.dp)).background(c.cardSurface).padding(20.dp)) {
+        ConfigureGlassDialogWindow()
+        Column(Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(32.dp), 32.dp).padding(20.dp)) {
             when (step) {
                 0 -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -85,7 +86,7 @@ fun AutoSwitchDialog(
                     }
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        AccentButton({ step = 1 }, Modifier.weight(1f), icon = Icons.Rounded.Add, color = c.textPrimary.copy(alpha = 0.12f), height = 50.dp)
+                        AccentButton({ step = 1 }, Modifier.weight(1f), icon = Icons.Rounded.Add, height = 50.dp, secondary = true)
                         AccentButton({ saveAndClose() }, Modifier.weight(1f), icon = Icons.Rounded.Check, height = 50.dp)
                     }
                 }

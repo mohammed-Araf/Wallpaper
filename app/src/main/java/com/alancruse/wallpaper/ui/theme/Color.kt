@@ -62,6 +62,16 @@ data class WallpaperColors(
     val onAccent: Color,
     /** Soft ambient blobs behind content (transparent in OLED). */
     val ambient: List<Color>,
+    /** Opaque-ish fallback fill when live blur is unavailable. */
+    val glassFallback: Color = Color(0xEB382416),
+    /** Outer shadow color for glass surfaces. */
+    val glassShadow: Color = Color(0xFF1A0D05),
+    /** Specular rim highlight color used inside the AGSL shader. */
+    val glassSpecular: Color = Color(0xFFF5E6CC),
+    /** Home tile bottom pill background tint. */
+    val tilePillTint: Color = Color(0xFF382416).copy(alpha = 0.38f),
+    /** Home tile bottom pill text/icon color. */
+    val tilePillText: Color = Color(0xFFFAF4EC),
 ) {
     // Back-compat alias
     val glassWhite: Color get() = glassFill
@@ -81,10 +91,15 @@ fun darkColors(accent: Color) = WallpaperColors(
     glassFillStrong = Color(0xB3382416),
     glassBorder = Color(0x29F5E6CC),
     glassHighlight = Color(0x73F5E6CC),
-    scrim = Color(0x99000000),
+    scrim = Color(0x1A000000),
     accent = accent,
     onAccent = onColorFor(accent),
     ambient = listOf(accent.copy(alpha = 0.32f), Color(0xFF22D3EE).copy(alpha = 0.18f), Color(0xFFF472B6).copy(alpha = 0.16f)),
+    glassFallback = Color(0xEB382416),
+    glassShadow = Color(0xFF1A0D05),
+    glassSpecular = Color(0xFFF5E6CC),
+    tilePillTint = Color(0xFF382416).copy(alpha = 0.38f),
+    tilePillText = Color(0xFFFAF4EC),
 )
 
 fun oledColors(accent: Color) = WallpaperColors(
@@ -94,17 +109,22 @@ fun oledColors(accent: Color) = WallpaperColors(
     surface = Color.Black,
     cardSurface = Color(0xFF0A0A0A),
     elevatedSurface = Color(0xFF141414),
-    textPrimary = Color(0xFFFAF4EC),
-    textSecondary = Color(0xFFD6C7B8),
-    textMuted = Color(0xFFA08F80),
-    glassFill = Color(0x8F382416),
-    glassFillStrong = Color(0xB3382416),
-    glassBorder = Color(0x29F5E6CC),
-    glassHighlight = Color(0x73F5E6CC),
-    scrim = Color(0xCC000000),
+    textPrimary = Color(0xFFF5F5F7),
+    textSecondary = Color(0xFFB8B8C0),
+    textMuted = Color(0xFF808088),
+    glassFill = Color(0x66101012),
+    glassFillStrong = Color(0x99000000),
+    glassBorder = Color(0x2EFFFFFF),
+    glassHighlight = Color(0x66FFFFFF),
+    scrim = Color(0x1A000000),
     accent = accent,
     onAccent = onColorFor(accent),
     ambient = emptyList(),
+    glassFallback = Color(0xEB101012),
+    glassShadow = Color.Black,
+    glassSpecular = Color.White,
+    tilePillTint = Color(0xFF101012).copy(alpha = 0.45f),
+    tilePillText = Color.White,
 )
 
 fun lightColors(accent: Color) = WallpaperColors(
@@ -121,15 +141,20 @@ fun lightColors(accent: Color) = WallpaperColors(
     glassFillStrong = Color(0xD9FFF6EA),
     glassBorder = Color(0x1F382416),
     glassHighlight = Color(0x47382416),
-    scrim = Color(0x4D000000),
+    scrim = Color(0x1A000000),
     accent = accent,
     onAccent = onColorFor(accent),
     ambient = listOf(accent.copy(alpha = 0.22f), Color(0xFF22D3EE).copy(alpha = 0.14f), Color(0xFFFF9F0A).copy(alpha = 0.12f)),
+    glassFallback = Color(0xF0FFF6EA),
+    glassShadow = Color(0x99382416),
+    glassSpecular = Color(0xFFF5E6CC),
+    tilePillTint = Color(0xFF382416).copy(alpha = 0.48f),
+    tilePillText = Color(0xFFFAF4EC),
 )
 
 private fun onColorFor(c: Color): Color {
     val lum = 0.2126f * c.red + 0.7152f * c.green + 0.0722f * c.blue
-    return if (lum > 0.6f) Color(0xFF0B0B0F) else Color.White
+    return if (lum > 0.6f) Color.Black else Color.White
 }
 
 val LocalWallpaperColors = staticCompositionLocalOf { darkColors(ElectricViolet) }

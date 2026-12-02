@@ -16,7 +16,7 @@ enum class AccentOption(val key: String, val color: Color) {
     GREEN("green", Color(0xFF30D158)),
     PINK("pink", Color(0xFFFF375F)),
     ORANGE("orange", Color(0xFFFF9F0A)),
-    MONO("mono", Color(0xFFE5E5EA)),
+    MONO("mono", Color(0xFFF2F2F2)),
 }
 
 /**
@@ -34,10 +34,20 @@ class AppSettings private constructor(context: Context) {
     )
     var themeMode: ThemeMode
         get() = _theme
-        set(v) { _theme = v; prefs.edit().putString("theme_mode", v.key).apply() }
+        set(v) {
+            _theme = v
+            prefs.edit().putString("theme_mode", v.key).apply()
+            if (!prefs.contains("accent")) {
+                _accent = if (v == ThemeMode.OLED) AccentOption.MONO else AccentOption.VIOLET
+            }
+        }
 
     private var _accent by mutableStateOf(
-        AccentOption.entries.firstOrNull { it.key == prefs.getString("accent", "violet") } ?: AccentOption.VIOLET
+        run {
+            val saved = prefs.getString("accent", null)
+            AccentOption.entries.firstOrNull { it.key == saved }
+                ?: if (_theme == ThemeMode.OLED) AccentOption.MONO else AccentOption.VIOLET
+        }
     )
     var accent: AccentOption
         get() = _accent
