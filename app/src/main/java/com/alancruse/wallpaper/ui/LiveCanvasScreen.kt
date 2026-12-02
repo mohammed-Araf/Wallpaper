@@ -172,6 +172,7 @@ fun LiveCanvasScreen(
     var showStickers by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
     var showRooms by remember { mutableStateOf(false) }
+    var showPhotoPicker by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var dragEmoji by remember { mutableStateOf<String?>(null) }
     var dragEmojiPos by remember { mutableStateOf(Offset.Zero) }
@@ -268,16 +269,18 @@ fun LiveCanvasScreen(
         }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) {
-            uploading = true
-            val center = visibleCenter()
-            sync.pushImage(context, uri, center.x, center.y, screenW * 0.5f) { ok, err ->
-                uploading = false
-                if (!ok) Toast.makeText(context, err ?: "Upload failed", Toast.LENGTH_SHORT).show()
-                else { tool = Tool.MOVE; haptic(Haptic.Confirm) }
-            }
+    fun onImagePicked(uri: Uri) {
+        uploading = true
+        val center = visibleCenter()
+        sync.pushImage(context, uri, center.x, center.y, screenW * 0.5f) { ok, err ->
+            uploading = false
+            if (!ok) Toast.makeText(context, err ?: "Upload failed", Toast.LENGTH_SHORT).show()
+            else { tool = Tool.MOVE; haptic(Haptic.Confirm) }
         }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) onImagePicked(uri)
     }
 
     fun commitText() {
@@ -887,7 +890,7 @@ fun LiveCanvasScreen(
                             },
                             LiquidBarItem(Icons.Rounded.AddPhotoAlternate, contentDescription = "Image", selectable = false) {
                                 if (editing != null) commitText()
-                                imagePicker.launch("image/*")
+                                showPhotoPicker = true
                             },
                         ),
                         selected = tools.indexOf(tool),
@@ -1177,6 +1180,16 @@ fun LiveCanvasScreen(
                     }
                 }
             }
+
+            GlassPhotoPicker(
+                visible = showPhotoPicker,
+                onPick = { uri -> onImagePicked(uri) },
+                onSystemPicker = {
+                    showPhotoPicker = false
+                    imagePicker.launch("image/*")
+                },
+                onDismiss = { showPhotoPicker = false },
+            )
 
             // ═════════ Pet tools: drag food anywhere, drag the hand onto the pet ═════════
             val focused = focusedPet()
