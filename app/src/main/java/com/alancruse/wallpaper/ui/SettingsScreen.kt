@@ -4,9 +4,15 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -21,17 +27,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import com.alancruse.wallpaper.settings.AccentOption
 import com.alancruse.wallpaper.settings.LocalAppSettings
 import com.alancruse.wallpaper.settings.ThemeMode
 import com.alancruse.wallpaper.ui.components.*
 import com.alancruse.wallpaper.ui.theme.*
+import com.alancruse.wallpaper.update.UpdateManager
+import com.alancruse.wallpaper.update.UpdateStatus
 import com.alancruse.wallpaper.wallpaper.CanvasRenderer
 import com.google.firebase.auth.FirebaseUser
 import dev.chrisbanes.haze.HazeState
@@ -47,18 +60,20 @@ fun SettingsScreen(
     onSchedule: () -> Unit,
     onPermissions: () -> Unit,
     onBack: () -> Unit,
+    inPanel: Boolean = false,
 ) {
     val context = LocalContext.current
     val s = LocalAppSettings.current
     val c = LocalWallpaperColors.current
+    val scope = rememberCoroutineScope()
     val haze = remember { HazeState() }
     var confirmUnpair by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
     var legal by remember { mutableStateOf<String?>(null) }
 
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().haze(haze)) {
-            AmbientBackground()
+        Box(if (inPanel) Modifier.fillMaxSize() else Modifier.fillMaxSize().haze(haze)) {
+            if (!inPanel) AmbientBackground()
             Column(
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                     .statusBarsPadding().padding(top = 70.dp).padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 32.dp)
@@ -142,6 +157,29 @@ fun SettingsScreen(
                 SectionLabel("System")
                 GlassGroup(Modifier.enterAnim(6)) {
                     SettingRow(Icons.Rounded.Notifications, Tints.Red, "Permissions", onClick = onPermissions)
+                    val updateStatus = UpdateManager.status
+                    val updateSubtitle = when (updateStatus) {
+                        is UpdateStatus.Checking -> "Checking… · v${com.alancruse.wallpaper.BuildConfig.VERSION_NAME}"
+                        is UpdateStatus.Downloading -> "Downloading ${updateStatus.release.versionName}…"
+                        is UpdateStatus.Installing -> "Installing ${updateStatus.release.versionName}…"
+                        is UpdateStatus.Ready -> "Update ${updateStatus.release.versionName} ready · Tap to install"
+                        is UpdateStatus.UpToDate -> "Up to date · v${com.alancruse.wallpaper.BuildConfig.VERSION_NAME}"
+                        is UpdateStatus.Failed -> "${updateStatus.message} · v${com.alancruse.wallpaper.BuildConfig.VERSION_NAME}"
+                        UpdateStatus.Idle -> "v${com.alancruse.wallpaper.BuildConfig.VERSION_NAME}"
+                    }
+                    SettingRow(
+                        icon = Icons.Rounded.SystemUpdate,
+                        color = Tints.Blue,
+                        title = "Check for updates",
+                        subtitle = updateSubtitle,
+                        onClick = {
+                            when (updateStatus) {
+                                is UpdateStatus.Ready -> UpdateManager.installReadyIfAvailable(context)
+                                is UpdateStatus.Checking, is UpdateStatus.Downloading, is UpdateStatus.Installing -> Unit
+                                else -> scope.launch { UpdateManager.manualCheckAndInstall(context) }
+                            }
+                        },
+                    )
                     var cleared by remember { mutableStateOf(false) }
                     SettingRow(Icons.Rounded.CleaningServices, Tints.Gray, "Clear previews", onClick = {
                         CanvasRenderer.thumbFile(context, "x").parentFile?.listFiles()?.forEach { it.delete() }
@@ -163,9 +201,13 @@ fun SettingsScreen(
             }
         }
 
-        CompositionLocalProvider(LocalHazeState provides haze) {
-            Box(Modifier.fillMaxWidth().glass(RoundedCornerShape(0.dp), strong = true)) {
-                GlassTopBar("Settings", onBack)
+        @Composable
+        fun SettingsChrome() {
+            Box(
+                if (inPanel) Modifier.fillMaxWidth()
+                else Modifier.fillMaxWidth().glass(RoundedCornerShape(0.dp), strong = true)
+            ) {
+                GlassTopBar("Settings", onBack, liquid = inPanel)
             }
             GlassSheet(legal != null, { legal = null }) {
                 Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
@@ -174,6 +216,14 @@ fun SettingsScreen(
                         color = c.textSecondary, fontSize = 14.sp, lineHeight = 20.sp
                     )
                 }
+            }
+        }
+
+        if (inPanel) {
+            SettingsChrome()
+        } else {
+            CompositionLocalProvider(LocalHazeState provides haze) {
+                SettingsChrome()
             }
         }
     }
@@ -186,6 +236,86 @@ fun SettingsScreen(
         "Unpair?", "", "Unpair", ErrorRed, 5,
         onConfirm = { confirmUnpair = false; onUnpair() }, onDismiss = { confirmUnpair = false }
     )
+}
+
+/**
+ * Right-edge slide-over container for [SettingsScreen] over Home's liquid backdrop.
+ * Slides in with spring overshoot and supports swipe-right-to-close with left rubber-band resistance.
+ */
+@Composable
+fun SettingsSlideOverPanel(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val c = LocalWallpaperColors.current
+    val scope = rememberCoroutineScope()
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val panelWidthDp = minOf(maxWidth * 0.88f, 420.dp)
+        val panelWidthPx = with(density) { panelWidthDp.toPx() }.coerceAtLeast(1f)
+        val overshootPad = 48.dp
+        val overshootPadPx = with(density) { overshootPad.toPx() }
+
+        var mounted by remember { mutableStateOf(visible) }
+        val offsetX = remember { Animatable(if (visible) 0f else panelWidthPx) }
+
+        LaunchedEffect(visible, panelWidthPx) {
+            if (visible) {
+                mounted = true
+                if (offsetX.value != 0f) {
+                    offsetX.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 380f))
+                }
+            } else if (mounted) {
+                offsetX.animateTo(panelWidthPx, spring(dampingRatio = 0.88f, stiffness = 420f))
+                mounted = false
+            }
+        }
+
+        if (!visible && !mounted) return@BoxWithConstraints
+
+        val progress = (1f - (offsetX.value / panelWidthPx)).coerceIn(0f, 1f)
+        Box(
+            Modifier.fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.25f * progress))
+                .clickable(remember { MutableInteractionSource() }, null, onClick = onDismiss)
+        )
+
+        val panelShape = RoundedCornerShape(topStart = 32.dp, bottomStart = 32.dp)
+        val panelTint = c.glassFillStrong.copy(alpha = 0.55f)
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .width(panelWidthDp + overshootPad)
+                .fillMaxHeight()
+                .offset { IntOffset((offsetX.value + overshootPadPx).roundToInt(), 0) }
+                .liquidGlass(panelShape, 32.dp, strong = true, tint = panelTint)
+                .draggable(
+                    orientation = Orientation.Horizontal,
+                    state = rememberDraggableState { delta ->
+                        scope.launch {
+                            val cur = offsetX.value
+                            val k = if (cur + delta < 0f) 0.25f else 1f
+                            offsetX.snapTo((cur + delta * k).coerceAtLeast(-overshootPadPx))
+                        }
+                    },
+                    onDragStopped = { velocity ->
+                        if (offsetX.value > panelWidthPx * 0.32f || velocity > 1400f) {
+                            onDismiss()
+                        } else {
+                            scope.launch {
+                                offsetX.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 380f))
+                            }
+                        }
+                    }
+                )
+                .clickable(remember { MutableInteractionSource() }, null) {}
+                .padding(end = overshootPad)
+        ) {
+            content()
+        }
+    }
 }
 
 // ── Document String Constants ──

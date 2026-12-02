@@ -1350,12 +1350,14 @@ object StickerArt {
         Status.CYCLE -> "cycling"
         Status.WALK -> "walking"
         Status.MUSIC -> "vibing"
-        Status.CHARGE -> "phone charging"
-        Status.SLEEP -> "sleeping"
-        Status.AWAY -> "chilling"
+        Status.CHARGE -> "charging"
+        Status.SLEEP -> "probably asleep"
+        Status.IDLE, Status.AWAY -> "phone down"
+        Status.BUSY -> "probably busy"
+        Status.OUT -> "probably out"
         Status.GHOST -> "on a break"
         NUDGE -> "nudged you!"
-        else -> "no status yet"
+        else -> "waiting for first update"
     }
 
     private fun me(c: Canvas, s: Float, st: StickerElement, src: LiveSource?) {
@@ -1373,18 +1375,19 @@ object StickerArt {
             Status.PHONE -> scenePhone(c, s, lk, dark)
             Status.RIDE -> sceneRide(c, s, lk, dark)
             Status.CYCLE -> sceneCycle(c, s, lk, dark)
-            Status.WALK -> sceneWalk(c, s, lk, dark)
+            Status.WALK, Status.OUT -> sceneWalk(c, s, lk, dark)
             Status.MUSIC -> sceneMusic(c, s, lk, dark)
             Status.CHARGE -> sceneCharge(c, s, lk, dark)
             Status.SLEEP -> sceneSleep(c, s, lk)
-            Status.AWAY -> sceneAway(c, s, lk, dark)
+            Status.IDLE, Status.BUSY, Status.AWAY -> sceneAway(c, s, lk, dark)
             Status.GHOST -> sceneGhost(c, s, lk, dark)
             NUDGE -> sceneNudge(c, s, lk, dark)
             else -> sceneHello(c, s, lk, dark)
         }
         // caption on the floor
+        val sinceAt = Status.since(stats, now)
         val cap = caption(status)
-        val text = if (status.isEmpty() || status == NUDGE || stats == null || stats.statusAt <= 0L) cap else "$cap · ${ago(now - stats.statusAt)}"
+        val text = if (status.isEmpty() || status == NUDGE || sinceAt <= 0L) cap else "$cap · ${ago(now - sinceAt)}"
         chunky(c, text, 0f, 66f, 14f, maxW = 170f)
         c.restore()
         line.strokeWidth = 5f; line.color = INK; line.pathEffect = null
@@ -2051,7 +2054,7 @@ object StickerArt {
     object Preview : LiveSource {
         override val myUid = "me"
         private val st = LiveStats(steps = 10_480, km = 7.6f, speed = 38f, speedAt = Long.MAX_VALUE / 2, name = "You")
-        private val cycle = arrayOf(Status.PHONE, Status.RIDE, Status.WALK, Status.MUSIC, Status.CHARGE, Status.SLEEP, Status.CYCLE, Status.AWAY)
+        private val cycle = arrayOf(Status.PHONE, Status.RIDE, Status.WALK, Status.MUSIC, Status.CHARGE, Status.SLEEP, Status.CYCLE, Status.IDLE, Status.BUSY, Status.OUT)
         override fun stats(uid: String): LiveStats {
             val now = System.currentTimeMillis()
             val k = cycle[((now / 2600L) % cycle.size).toInt()]

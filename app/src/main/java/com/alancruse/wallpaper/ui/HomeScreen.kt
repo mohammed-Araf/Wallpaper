@@ -2,6 +2,7 @@ package com.alancruse.wallpaper.ui
 
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.os.Build
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -19,11 +20,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -35,8 +39,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alancruse.wallpaper.settings.LocalAppSettings
 import com.alancruse.wallpaper.ui.components.*
 import com.alancruse.wallpaper.ui.theme.*
+import com.alancruse.wallpaper.update.UpdateManager
+import com.alancruse.wallpaper.update.UpdateStatus
 import com.alancruse.wallpaper.wallpaper.CanvasRenderer
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.haze
@@ -59,29 +66,26 @@ fun HomeScreen(
     onPair: () -> Unit,
     onSchedule: () -> Unit,
     onSettings: () -> Unit,
+    haze: HazeState = remember { HazeState() },
+    liquidBackdrop: LiquidBackdropState = rememberLiquidBackdropState(),
 ) {
     val c = LocalWallpaperColors.current
     val context = LocalContext.current
-    val haze = remember { HazeState() }
     var actionsFor by remember { mutableStateOf<CanvasRoom?>(null) }
     var showAdd by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf<CanvasRoom?>(null) }
 
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().haze(haze)) {
+        Box(Modifier.fillMaxSize().haze(haze).liquidBackdrop(liquidBackdrop)) {
             AmbientBackground()
+            val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(160.dp),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 140.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topInset + 12.dp, bottom = 140.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Row(Modifier.statusBarsPadding().padding(top = 20.dp, bottom = 6.dp, start = 4.dp), verticalAlignment = Alignment.Bottom) {
-                        Text("Canvases", color = c.textPrimary, fontSize = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp)
-                    }
-                }
                 if (rooms.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyState(isPaired, onPair, onGroups) }
                 itemsIndexed(rooms, key = { _, r -> r.roomId }) { i, room ->
                     Box(Modifier.animateItem().enterAnim(i + 1)) { CanvasTile(
@@ -96,11 +100,44 @@ fun HomeScreen(
             }
         }
 
-        CompositionLocalProvider(LocalHazeState provides haze) {
+        CompositionLocalProvider(LocalHazeState provides haze, LocalLiquidBackdrop provides liquidBackdrop) {
+            val updateStatus = UpdateManager.status
+            val pillLabel = when (updateStatus) {
+                is UpdateStatus.Downloading -> "Updating to ${updateStatus.release.versionName}…"
+                is UpdateStatus.Installing -> "Updating to ${updateStatus.release.versionName}…"
+                is UpdateStatus.Ready -> "Update ready · Install"
+                else -> null
+            }
+            if (pillLabel != null) {
+                val clickableReady = updateStatus is UpdateStatus.Ready
+                Row(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 92.dp)
+                        .liquidGlass(CircleShape, 100.dp, strong = true)
+                        .then(
+                            if (clickableReady) Modifier.combinedClickableNoRipple {
+                                UpdateManager.installReadyIfAvailable(context)
+                            } else Modifier
+                        )
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (clickableReady) {
+                        Icon(Icons.Rounded.SystemUpdate, null, tint = c.accent, modifier = Modifier.size(16.dp))
+                    } else {
+                        CircularProgressIndicator(Modifier.size(14.dp), color = c.accent, strokeWidth = 2.dp)
+                    }
+                    Text(pillLabel, color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
             // Floating dock
             Row(
                 Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 18.dp)
-                    .enterAnim(2, rise = 60f).glass(CircleShape, strong = true).padding(6.dp),
+                    .enterAnim(2, rise = 60f).liquidGlass(CircleShape, 100.dp, strong = true).padding(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -177,6 +214,7 @@ private fun CanvasTile(
     onClick: () -> Unit, onLongClick: () -> Unit,
 ) {
     val c = LocalWallpaperColors.current
+    val settings = LocalAppSettings.current
     val context = LocalContext.current
     val haptic = rememberHaptics()
     val src = remember { MutableInteractionSource() }
@@ -188,36 +226,62 @@ private fun CanvasTile(
         } ?: thumb
     }
     val shape = RoundedCornerShape(30.dp)
+    val tileBackdrop = rememberLiquidBackdropState()
+    val blurMod = if (Build.VERSION.SDK_INT >= 31 && settings.glassBlur) {
+        Modifier.blur(14.dp, BlurredEdgeTreatment.Rectangle)
+    } else {
+        Modifier
+    }
+    val pillText = Color(0xFFFAF4EC)
+    val pillTint = Color(0xFF382416).copy(alpha = if (c.isDark) 0.38f else 0.48f)
+
     Box(
         Modifier.fillMaxWidth().aspectRatio(0.62f).pressScale(src, 0.96f)
-            .glass(shape)
             .combinedClickable(src, null, onLongClick = { haptic(Haptic.Confirm); onLongClick() }) { haptic(Haptic.Tick); onClick() }
     ) {
-        val t = thumb
-        if (t != null) Image(t, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().padding(5.dp).clip(RoundedCornerShape(26.dp)))
-        else Box(
-            Modifier.fillMaxSize().padding(5.dp).clip(RoundedCornerShape(26.dp))
-                .background(Brush.linearGradient(listOf(c.accent.copy(alpha = 0.35f), c.accent.copy(alpha = 0.05f)))),
-            contentAlignment = Alignment.Center
+        // Blurred thumbnail / fallback gradient recorded as this tile's liquid backdrop.
+        Box(
+            Modifier.fillMaxSize().clip(shape).liquidBackdrop(tileBackdrop).then(blurMod)
         ) {
-            Icon(if (room.roomType == "group") Icons.Rounded.Group else Icons.Rounded.Favorite, null, tint = c.textPrimary.copy(alpha = 0.6f), modifier = Modifier.size(44.dp))
+            val t = thumb
+            if (t != null) {
+                Image(t, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else {
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(Brush.linearGradient(listOf(c.accent.copy(alpha = 0.45f), c.accent.copy(alpha = 0.10f)))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(if (room.roomType == "group") Icons.Rounded.Group else Icons.Rounded.Favorite, null, tint = c.textPrimary.copy(alpha = 0.6f), modifier = Modifier.size(44.dp))
+                }
+            }
+        }
+
+        // Full-tile liquid-glass surface refracting the blurred thumbnail, plus bottom name pill.
+        CompositionLocalProvider(LocalLiquidBackdrop provides tileBackdrop, LocalHazeState provides null) {
+            Box(
+                Modifier.fillMaxSize().liquidGlass(shape, 30.dp, tint = c.glassFill.copy(alpha = 0.25f))
+            )
+
+            Row(
+                Modifier.align(Alignment.BottomCenter).padding(10.dp)
+                    .liquidGlass(CircleShape, 100.dp, strong = true, tint = pillTint)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(if (room.roomType == "group") Icons.Rounded.Group else Icons.Rounded.Favorite, null, tint = pillText, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(7.dp))
+                Text(room.displayName, color = pillText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (room.roomType == "group") {
+                    Spacer(Modifier.width(6.dp))
+                    Text("${room.memberCount}", color = pillText.copy(alpha = 0.75f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+            }
         }
 
         Row(Modifier.align(Alignment.TopEnd).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (isHome) Badge(Icons.Rounded.Home)
             if (isLock) Badge(Icons.Rounded.Lock)
-        }
-
-        Row(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp)
-                .clip(RoundedCornerShape(20.dp)).background(Color.Black.copy(alpha = 0.35f))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(if (room.roomType == "group") Icons.Rounded.Group else Icons.Rounded.Favorite, null, tint = Color.White, modifier = Modifier.size(15.dp))
-            Spacer(Modifier.width(7.dp))
-            Text(room.displayName, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (room.roomType == "group") Text("${room.memberCount}", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
