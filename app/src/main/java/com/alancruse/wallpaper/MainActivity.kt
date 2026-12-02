@@ -73,24 +73,10 @@ class MainActivity : ComponentActivity() {
 
     private var showIntro by mutableStateOf(false)
 
-    private val isDeveloper get() = currentUser?.email.equals(DEVELOPER_EMAIL, ignoreCase = true)
+    private var authBusy by mutableStateOf(false)
+    private var authError by mutableStateOf<String?>(null)
 
-    private val signInLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        googleAuthManager.handleSignInResult(result.data) { success, errorMsg ->
-            if (success) {
-                val user = googleAuthManager.getCurrentUser()
-                currentUser = user
-                if (user != null) {
-                    checkPairingAndLoadGroups(user.uid)
-                }
-            } else {
-                Log.e("Auth", "Sign in failed: $errorMsg")
-                Toast.makeText(this, "Sign in failed: $errorMsg", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
+    private val isDeveloper get() = currentUser?.email.equals(DEVELOPER_EMAIL, ignoreCase = true)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -147,7 +133,28 @@ class MainActivity : ComponentActivity() {
                                 CircularProgressIndicator(color = c.accent, strokeWidth = 2.dp)
                             }
 
-                            AppState.SIGNED_OUT -> AuthScreen(onSignInClick = { signInLauncher.launch(googleAuthManager.getSignInIntent()) })
+                            AppState.SIGNED_OUT -> AuthScreen(
+                                loading = authBusy,
+                                errorMessage = authError,
+                                onSignInClick = {
+                                    if (authBusy) return@AuthScreen
+                                    authBusy = true
+                                    authError = null
+                                    lifecycleScope.launch {
+                                        val user = googleAuthManager.signIn(this@MainActivity)
+                                        authBusy = false
+                                        if (user != null) {
+                                            currentUser = user
+                                            checkPairingAndLoadGroups(user.uid)
+                                        } else {
+                                            googleAuthManager.lastError?.let { errorMsg ->
+                                                authError = errorMsg
+                                                Toast.makeText(this@MainActivity, "Sign in failed: $errorMsg", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    }
+                                },
+                            )
 
                             AppState.PERMISSIONS -> PermissionsScreen(
                                 onDone = {
@@ -249,13 +256,15 @@ class MainActivity : ComponentActivity() {
                                                     onSignOut = {
                                                         val uid = user.uid
                                                         val pUid = partnerUid
-                                                        val doSignOut = {
-                                                            LiveTrackerService.stop(this@MainActivity)
-                                                            googleAuthManager.signOut()
-                                                            currentUser = null; partnerUid = null; groups = emptyList()
-                                                            pairingPrefs.clear()
-                                                            showSettings = false
-                                                            appState = AppState.SIGNED_OUT
+                                                        val doSignOut: () -> Unit = {
+                                                            lifecycleScope.launch {
+                                                                LiveTrackerService.stop(this@MainActivity)
+                                                                googleAuthManager.signOut()
+                                                                currentUser = null; partnerUid = null; groups = emptyList()
+                                                                pairingPrefs.clear()
+                                                                showSettings = false
+                                                                appState = AppState.SIGNED_OUT
+                                                            }
                                                         }
                                                         if (pUid != null && pUid != DEV_PARTNER_UID) PairingManager(uid).unpair(pUid) { doSignOut() } else doSignOut()
                                                     },
